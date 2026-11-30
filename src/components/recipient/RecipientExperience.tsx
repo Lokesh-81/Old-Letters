@@ -3,6 +3,7 @@ import { Letter, RecipientMetadata } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
 import { EnvelopeObject } from '../common/EnvelopeObject';
 import { PaperSheet } from '../common/PaperSheet';
+import { PaperRevealAnimation } from './PaperRevealAnimation';
 import { getDeliveryMeta, requestOtp, verifyRecipientAccess } from '../../lib/api';
 import { Clock, Lock, ShieldCheck, Mail, KeyRound } from 'lucide-react';
 
@@ -370,7 +371,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
         setActiveLetter(verifiedLetter);
         setShowVerificationPrompt(false);
         setStage('unsealing');
-        setTimeout(() => setStage('reading'), 850);
+        setTimeout(() => setStage('reading'), 1900);
       } else if (verificationMethod === 'passphrase') {
         if (!enteredPassphrase.trim()) {
           throw new Error('Please enter the secret cipher passphrase.');
@@ -385,7 +386,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
         setActiveLetter(verifiedLetter);
         setShowVerificationPrompt(false);
         setStage('unsealing');
-        setTimeout(() => setStage('reading'), 850);
+        setTimeout(() => setStage('reading'), 1900);
       }
     } catch (err: any) {
       setVerificationError(err.message || 'Verification rejected.');
@@ -771,23 +772,17 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                 CEREMONY OF ARRIVAL
               </div>
 
-              <div className="relative w-80 h-56 sm:w-96 sm:h-64 flex items-center justify-center">
-                <EnvelopeObject
-                  template={template}
-                  templateId={templateId}
-                  recipientName={recipientDisplayName}
+              <div className="w-full flex justify-center items-center py-2">
+                <PaperRevealAnimation
+                  greeting={activeLetter?.greeting}
+                  content={activeLetter?.content}
                   senderName={senderDisplayName}
-                  date={activeLetter?.letterDate || 'Today'}
-                  sealColor={template.waxSealStyle?.color}
-                  sealEmblem={template.waxSealStyle?.emblem}
-                  isSealed={false}
-                  isOpen={true}
-                  waitingHours={configuredWaitingHours}
+                  recipientName={recipientDisplayName}
                 />
               </div>
 
-              <div className="font-serif italic text-xl text-stone-700 animate-pulse">
-                Breaking {template.waxSealStyle?.name || 'wax'} seal and drawing out {template.name} parchment...
+              <div className="font-serif italic text-xl text-stone-700">
+                The folds fall away. Your words are ready...
               </div>
             </main>
           )}
