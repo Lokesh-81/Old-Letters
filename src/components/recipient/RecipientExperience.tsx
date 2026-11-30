@@ -3,6 +3,7 @@ import { Letter, RecipientMetadata } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
 import { EnvelopeObject } from '../common/EnvelopeObject';
 import { PaperSheet } from '../common/PaperSheet';
+import { PaperReveal } from './PaperReveal';
 import { getDeliveryMeta, requestOtp, verifyRecipientAccess } from '../../lib/api';
 import { Clock, Lock, ShieldCheck, Mail, KeyRound } from 'lucide-react';
 
@@ -809,21 +810,23 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                 </div>
               </div>
 
-              {/* Archival Paper Sheet */}
-              <div className="w-full flex justify-center shadow-paper-lg">
-                <PaperSheet
-                  template={template}
-                  templateId={activeLetter.templateId}
-                  date={activeLetter.letterDate}
-                  greeting={activeLetter.greeting}
-                  content={activeLetter.content}
-                  signoff={activeLetter.signoff}
-                  senderName={activeLetter.senderName}
-                  recipientName={activeLetter.recipientName}
-                  attachments={activeLetter.attachments}
-                  isEditing={false}
-                />
-              </div>
+              {/* Scroll-controlled archival paper reveal */}
+              <PaperReveal>
+                <div className="w-full flex justify-center shadow-paper-lg">
+                  <PaperSheet
+                    template={template}
+                    templateId={activeLetter.templateId}
+                    date={activeLetter.letterDate}
+                    greeting={activeLetter.greeting}
+                    content={activeLetter.content}
+                    signoff={activeLetter.signoff}
+                    senderName={activeLetter.senderName}
+                    recipientName={activeLetter.recipientName}
+                    attachments={activeLetter.attachments}
+                    isEditing={false}
+                  />
+                </div>
+              </PaperReveal>
 
               {/* Personal Audio / Video Message Enclosure if attached */}
               {(activeLetter as any).personalMessage && (
