@@ -4268,70 +4268,104 @@ export async function runDeliveryScheduler(db: any) {
 
   // ----------------------------------------------------
   // MEDIA RETENTION & AUTO-DELETION (Part 13 & 14)
-  // After successful delivery and post-delivery retention period (default 7 days):
-  // Permanently delete: GridFS file, GridFS chunks, media metadata; set mediaStatus = DELETED.
-  // ----------------------------------------------------
+  // Media retention is a daily maintenance task, not a delivery-critical
+  // 15-minute task. A persisted UTC-day claim prevents every scheduler tick
+  // from repeatedly scanning old delivered letters.
   const mediaRetentionMs = Number(process.env.MEDIA_RETENTION_MS) || (7 * 24 * 3600 * 1000);
   const mediaRetentionCutoff = new Date(now.getTime() - mediaRetentionMs);
   const mediaMetadataColl = db.collection('mediaMetadata');
   const paymentsColl = db.collection('payments');
+  const schedulerStateColl = db.collection('schedulerState');
+  const cleanupDay = now.toISOString().slice(0, 10);
+  let shouldRunMediaCleanup = false;
 
   try {
-    const deliveredPastRetention = await lettersColl.find({
-      status: { $in: ['DELIVERED', 'OPENED', 'COMPLETED'] },
-      $or: [
-        { deliveredAt: { $lte: mediaRetentionCutoff } },
-        { deliveryDate: { $lte: mediaRetentionCutoff } },
-      ],
-    }).toArray();
+    const claim = await schedulerStateColl.updateOne(
+      { _id: 'media-retention-cleanup', lastRunDay: { $ne: cleanupDay } },
+      { $set: { lastRunDay: cleanupDay, updatedAt: now } },
+      { upsert: true }
+    );
+    shouldRunMediaCleanup = claim.modifiedCount === 1 || claim.upsertedCount === 1;
+  } catch (claimErr: any) {
+    // Concurrent scheduler ticks may race to claim the same day. The unique
+    // _id index makes the losing upsert a harmless duplicate-key response.
+    if (claimErr?.code !== 11000) {
+      console.warn('[OLD-LETTERS Scheduler] Media cleanup claim notice:', claimErr);
+    }
+  }
 
-    let mediaCleanedCount = 0;
-    for (const dLetter of deliveredPastRetention) {
-      const activeMedia = await mediaMetadataColl.find({
-        letterId: dLetter._id.toString(),
-        mediaStatus: { $ne: 'DELETED' },
-      }).toArray();
+  if (shouldRunMediaCleanup) {
+    try {
+      const deliveredPastRetention = await lettersColl.find({
+        status: { $in: ['DELIVERED', 'OPENED', 'COMPLETED'] },
+        mediaRetentionProcessedAt: { $exists: false },
+        $or: [
+          { deliveredAt: { $lte: mediaRetentionCutoff } },
+          { deliveryDate: { $lte: mediaRetentionCutoff } },
+        ],
+      }, { projection: { _id: 1 } }).limit(250).toArray();
 
-      for (const m of activeMedia) {
-        if (m.gridFsFileId) {
-          try {
-            await deleteGridFSFile('letterMedia', m.gridFsFileId);
-          } catch {}
-        }
-        await mediaMetadataColl.updateOne(
-          { _id: m._id },
-          {
-            $set: {
-              mediaStatus: 'DELETED',
-              storageKey: '',
-              deletedAt: now,
-              updatedAt: now,
-            },
+      let mediaCleanedCount = 0;
+      for (const dLetter of deliveredPastRetention) {
+        const activeMedia = await mediaMetadataColl.find({
+          letterId: dLetter._id.toString(),
+          mediaStatus: { $ne: 'DELETED' },
+        }).toArray();
+
+        for (const m of activeMedia) {
+          if (m.gridFsFileId) {
+            try {
+              await deleteGridFSFile('letterMedia', m.gridFsFileId);
+            } catch {}
           }
-        );
-        if (m.paymentId) {
-          await paymentsColl.updateOne(
-            {
-              $or: [
-                { _id: ObjectId.isValid(m.paymentId) ? new ObjectId(m.paymentId) : m.paymentId },
-                { paymentId: m.paymentId },
-              ],
-            },
+          await mediaMetadataColl.updateOne(
+            { _id: m._id },
             {
               $set: {
                 mediaStatus: 'DELETED',
-                mediaStorageKey: null,
+                storageKey: '',
+                deletedAt: now,
                 updatedAt: now,
               },
             }
           );
+          if (m.paymentId) {
+            await paymentsColl.updateOne(
+              {
+                $or: [
+                  { _id: ObjectId.isValid(m.paymentId) ? new ObjectId(m.paymentId) : m.paymentId },
+                  { paymentId: m.paymentId },
+                ],
+              },
+              {
+                $set: {
+                  mediaStatus: 'DELETED',
+                  mediaStorageKey: null,
+                  updatedAt: now,
+                },
+              }
+            );
+          }
+          mediaCleanedCount++;
         }
-        mediaCleanedCount++;
+
+        // Process each old letter once, including letters with no media rows.
+        await lettersColl.updateOne(
+          { _id: dLetter._id, mediaRetentionProcessedAt: { $exists: false } },
+          { $set: { mediaRetentionProcessedAt: now } }
+        );
       }
+      (processed as any).mediaCleanedCount = mediaCleanedCount;
+    } catch (mediaCleanupErr) {
+      // Release the daily claim so the next scheduler tick can retry safely.
+      try {
+        await schedulerStateColl.updateOne(
+          { _id: 'media-retention-cleanup', lastRunDay: cleanupDay },
+          { $unset: { lastRunDay: '' } }
+        );
+      } catch {}
+      console.warn('[OLD-LETTERS Scheduler] Media retention cleanup notice:', mediaCleanupErr);
     }
-    (processed as any).mediaCleanedCount = mediaCleanedCount;
-  } catch (mediaCleanupErr) {
-    console.warn('[OLD-LETTERS Scheduler] Media retention cleanup notice:', mediaCleanupErr);
   }
 
   return processed;
