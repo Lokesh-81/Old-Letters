@@ -4,11 +4,12 @@
  */
 
 import { useState, useEffect } from 'react';
-import { Letter, LetterType, RecipientMetadata } from './types/letter';
+import { Letter, LetterType, LetterTemplate, RecipientMetadata } from './types/letter';
 import { INITIAL_ARCHIVE_LETTERS } from './data/mockData';
 import { Navigation, AppView } from './components/Navigation';
 import { LandingHero } from './components/landing/LandingHero';
 import { LandingScenes } from './components/landing/LandingScenes';
+import { PageFold } from './components/atelier/PageFold';
 import { ComposerFlow } from './components/composer/ComposerFlow';
 import { SenderArchive } from './components/archive/SenderArchive';
 import { RecipientExperience } from './components/recipient/RecipientExperience';
@@ -118,6 +119,7 @@ export default function App() {
 
   // Initial letter type passed to composer
   const [composerInitialType, setComposerInitialType] = useState<LetterType>('LOVE');
+  const [composerInitialTemplate, setComposerInitialTemplate] = useState<string | undefined>();
 
   // Unified navigation handler with browser history updates
   const handleNavigate = (view: AppView) => {
@@ -425,8 +427,9 @@ export default function App() {
   };
 
   // Intercept writing action: prompt auth if unauthenticated without losing destination
-  const handleStartWriting = (type: LetterType = 'LOVE') => {
+  const handleStartWriting = (type: LetterType = 'LOVE', templateId?: string) => {
     setComposerInitialType(type);
+    setComposerInitialTemplate(templateId);
 
     let activeUser = currentUser;
     if (!activeUser) {
@@ -568,6 +571,8 @@ export default function App() {
         <LoadingScreen durationMs={3000} onComplete={() => setShowLoading(false)} />
       )}
 
+      <PageFold view={currentView} enabled={!showLoading} />
+
       {/* Offline Status Banner */}
       {isOffline && (
         <div
@@ -673,6 +678,11 @@ export default function App() {
             />
             <LandingScenes
               onSelectLetterType={(type) => handleStartWriting(type)}
+              onSelectStationery={(template: LetterTemplate) => {
+                const byId: Record<string, LetterType> = { 'love-letter':'LOVE', 'birthday':'BIRTHDAY', 'apology':'APOLOGY', 'thank-you':'THANK YOU', 'congratulations':'CONGRATULATIONS', 'encouragement':'ENCOURAGEMENT', 'goodbye':'GOODBYE', 'future-letter':'FUTURE LETTER', 'time-capsule':'TIME CAPSULE', 'secret-letter':'SECRET LETTER' };
+                handleStartWriting(byId[template.id] || 'CUSTOM', template.id);
+              }}
+              onOpenBureau={() => handleNavigate('profile')}
               onStartWriting={() => handleStartWriting('LOVE')}
               onExploreHowItWorks={() => {
                 const el = document.getElementById('how-it-works-section');
@@ -707,6 +717,7 @@ export default function App() {
         {currentView === 'composer' && (
           <ComposerFlow
             initialType={composerInitialType}
+            initialTemplateId={composerInitialTemplate}
             initialStep={intendedDestination === 'seal-and-send' ? 'review' : 'compose'}
             currentUser={currentUser}
             onRequestAuth={(action) => {

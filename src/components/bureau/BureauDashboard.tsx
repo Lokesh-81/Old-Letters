@@ -339,7 +339,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#faf9f7] text-teal-900 font-sans pb-24 selection:bg-stone-300/50">
+    <div className="ol-bureau min-h-screen bg-[#faf9f7] text-teal-900 font-sans pb-24 selection:bg-stone-300/50">
       {/* Toast Messages */}
       {errorMsg && (
         <div className="sticky top-16 z-50 bg-red-900 text-amber-50 px-6 py-3 text-xs flex items-center justify-between shadow-md">
@@ -368,18 +368,18 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
       )}
 
       {/* Bureau Header */}
-      <div className="border-b border-[#eae4da] bg-[#f5efe6]/70 backdrop-blur-xs">
+      <div className="ol-bureau-sidebar border-b border-[#eae4da] bg-[#f5efe6]/70 backdrop-blur-xs">
         <div className="max-w-6xl mx-auto px-6 sm:px-10 py-10 sm:py-12 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2">
               <div className="flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-teal-800"></span>
                 <span className="text-[11px] font-mono tracking-[0.25em] uppercase text-stone-500 font-medium">
-                  POSTAL BUREAU ARCHIVES · SECURE CORRESPONDENT DESK
+                  MY BUREAU
                 </span>
               </div>
               <h1 className="font-serif text-3xl sm:text-4xl md:text-5xl font-light text-teal-950 tracking-tight">
-                MY CORRESPONDENCE BUREAU
+                Your correspondence
               </h1>
               <p className="font-serif italic text-stone-600 text-base sm:text-lg">
                 Your private record of letters sent, received, and kept in trust.
@@ -419,8 +419,9 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
             </div>
           </div>
 
+          <button type="button" className="ol-bureau-write" onClick={onNavigateWrite}>＋ New letter</button>
           {/* Bureau Navigation Tabs */}
-          <div className="flex items-center gap-2 sm:gap-4 overflow-x-auto border-b border-[#eae4da]/80 pb-px scrollbar-none text-xs font-mono uppercase tracking-wider">
+          <div className="ol-bureau-nav flex items-center gap-2 sm:gap-4 overflow-x-auto border-b border-[#eae4da]/80 pb-px scrollbar-none text-xs font-mono uppercase tracking-wider">
             {[
               { id: 'overview' as const, label: 'Overview', icon: '📜' },
               { id: 'sent' as const, label: `Sent Letters (${stats.sentCount})`, icon: '✉️' },
@@ -448,7 +449,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
       </div>
 
       {/* Main Tab Content */}
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-10">
+      <div className="ol-bureau-content max-w-6xl mx-auto px-6 sm:px-10 py-10">
         {loading ? (
           <div className="py-20 text-center space-y-4">
             <div className="w-8 h-8 border-2 border-teal-900 border-t-transparent rounded-full animate-spin mx-auto"></div>

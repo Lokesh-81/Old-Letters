@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, type Variants } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion, type Variants } from 'framer-motion';
 import { Letter, LetterAttachment, LetterType, LetterCategory } from '../../types/letter';
 import { LETTER_TYPES, LETTER_CATEGORIES, TEMPLATES } from '../../data/mockData';
 import { PaperSheet } from '../common/PaperSheet';
@@ -12,6 +12,7 @@ import { RecordingStudio } from './RecordingStudio';
 
 interface ComposerFlowProps {
   initialType?: LetterType;
+  initialTemplateId?: string;
   initialStep?: ComposerStep;
   onLetterPosted: (letter: Letter) => void;
   onPreviewRecipient: (letter: Letter) => void;
@@ -65,6 +66,7 @@ const POSTAL_TEMPOS = [
 
 export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   initialType = 'LOVE',
+  initialTemplateId,
   initialStep = 'compose',
   onLetterPosted,
   onPreviewRecipient,
@@ -73,6 +75,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   currentUser,
   onRequestAuth,
 }) => {
+  const reducedMotion = useReducedMotion();
   const [activeStep, setActiveStep] = useState<ComposerStep>(initialStep);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [isPosting, setIsPosting] = useState(false);
@@ -128,7 +131,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
             parsed.senderName = currentUser.fullName || parsed.senderName;
             parsed.senderEmail = currentUser.email || parsed.senderEmail;
           }
-          return parsed;
+          return initialTemplateId && TEMPLATES.some(t => t.id === initialTemplateId) ? { ...parsed, templateId: initialTemplateId } : parsed;
         }
       }
     } catch {
@@ -142,7 +145,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       id: `ol-${Date.now()}`,
       trackingCode: `OL-${Math.floor(1000 + Math.random() * 9000)}-${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`,
       type: initialType,
-      templateId: '', // Stationery MUST be selected
+      templateId: TEMPLATES.some(t => t.id === initialTemplateId) ? initialTemplateId! : '', // Stationery MUST be selected
       senderName: defaultSender,
       senderEmail: defaultEmail,
       recipientName: '', // Recipient name starts empty (placeholder only)
@@ -661,32 +664,32 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   // Framer Motion slide variants
   const slideVariants: Variants = {
     enter: (dir: number) => ({
-      x: dir > 0 ? 32 : -32,
-      opacity: 0,
-      rotateY: dir > 0 ? 1.5 : -1.5,
+      x: reducedMotion ? 0 : dir > 0 ? 32 : -32,
+      opacity: reducedMotion ? 1 : 0,
+      rotateY: reducedMotion ? 0 : dir > 0 ? 3 : -3,
     }),
     center: {
       x: 0,
       opacity: 1,
       rotateY: 0,
       transition: {
-        duration: 0.36,
+        duration: reducedMotion ? 0 : 0.5,
         ease: [0.16, 1, 0.3, 1] as const,
       },
     },
     exit: (dir: number) => ({
-      x: dir > 0 ? -32 : 32,
-      opacity: 0,
-      rotateY: dir > 0 ? -1.5 : 1.5,
+      x: reducedMotion ? 0 : dir > 0 ? -32 : 32,
+      opacity: reducedMotion ? 1 : 0,
+      rotateY: reducedMotion ? 0 : dir > 0 ? -3 : 3,
       transition: {
-        duration: 0.24,
+        duration: reducedMotion ? 0 : 0.24,
         ease: [0.16, 1, 0.3, 1] as const,
       },
     }),
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-8 py-8 w-full bg-[#faf9f7] text-teal-900 select-none">
+    <div className="ol-composer max-w-7xl mx-auto px-4 sm:px-8 py-8 w-full bg-[#faf9f7] text-teal-900 select-none">
       {/* Studio Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#eae4da] pb-4 mb-8 gap-4">
         <div className="flex items-center gap-4">
@@ -753,7 +756,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
         {/* LEFT COLUMN: Physical Paper Desk Surface (Warm Ivory, Floating Paper, Layered Envelope) */}
         <div
-          className={`lg:col-span-6 lg:block ${
+          className={`ol-composer-preview lg:col-span-6 lg:block ${
             mobileView === 'paper' ? 'block' : 'hidden'
           } lg:sticky lg:top-24 perspective-1200`}
         >
@@ -776,7 +779,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
             {/* Subtle Postal Desk Watermark */}
             <div className="flex items-center justify-between text-[10px] font-mono text-stone-500 border-b border-[#e5dcd1] pb-3 mb-6">
-              <span>PHYSICAL WRITING SURFACE</span>
+              <span>LIVE STATIONERY PREVIEW</span>
               <span className="font-semibold text-stone-700 tracking-wider">
                 {activeTemplate.name.toUpperCase()} · PRIVATE CORRESPONDENCE
               </span>
@@ -786,7 +789,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
             <div className="relative flex justify-center py-2">
               {/* Layer 1: Partially Visible Kraft Envelope tucked behind sheet */}
               <div
-                className="absolute -top-4 right-2 sm:right-6 w-56 h-36 opacity-70 pointer-events-none transition-transform duration-500"
+                className="hidden"
                 style={{
                   transform: 'rotate(4deg) translateZ(-20px)',
                 }}
@@ -804,7 +807,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
               {/* Layer 2: Stationery sheet underneath with slight offset */}
               <div
-                className="absolute inset-0 max-w-2xl mx-auto bg-[#f1ece2] border border-[#dfd6c7] rounded-sm pointer-events-none"
+                className="hidden"
                 style={{
                   transform: 'rotate(-1.5deg) translate(-6px, 8px) translateZ(-10px)',
                   boxShadow: '0 4px 12px rgba(45,30,15,0.05)',
@@ -840,15 +843,15 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
             {/* Desk Bottom Details */}
             <div className="pt-4 border-t border-[#e5dcd1] mt-6 flex items-center justify-between text-[10px] font-mono text-stone-400">
-              <span>TACTILE PARCHMENT ELEVATION</span>
-              <span>RESTFUL EDITORIAL INK</span>
+              <span></span>
+              <span></span>
             </div>
           </div>
         </div>
 
         {/* RIGHT COLUMN: Writing Controls with Physical Sheet Transitions */}
         <div
-          className={`lg:col-span-6 space-y-6 ${
+          className={`ol-composer-controls lg:col-span-6 space-y-6 ${
             mobileView === 'desk' ? 'block' : 'hidden lg:block'
           }`}
         >

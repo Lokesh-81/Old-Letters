@@ -1,0 +1,342 @@
+/* Fine-art correspondence collection — edition 2027. Only stationery UI changes. */
+:root{--atelier-atlas:url('/stationery/art-atlas.webp')}
+.ap-art{background-image:var(--atelier-atlas);background-size:400% 400%;background-repeat:no-repeat;min-width:0;isolation:isolate}
+.art-1{background-position:0% 0%}.art-2{background-position:33.3333% 0%}.art-3{background-position:66.6667% 0%}.art-4{background-position:100% 0%}
+.art-5{background-position:0% 33.3333%}.art-6{background-position:33.3333% 33.3333%}.art-7{background-position:66.6667% 33.3333%}.art-8{background-position:100% 33.3333%}
+.art-9{background-position:0% 66.6667%}.art-10{background-position:33.3333% 66.6667%}.art-11{background-position:66.6667% 66.6667%}.art-12{background-position:100% 66.6667%}
+.art-13{background-position:0% 100%}.art-14{background-position:33.3333% 100%}.art-15{background-position:66.6667% 100%}.art-16{background-position:100% 100%}
+.paper.atelier-paper{--paper-ink:#343d35;box-sizing:border-box;position:relative;display:flex;flex-direction:column;gap:0;isolation:isolate;overflow:hidden;padding:0;border:0;border-radius:1px;background:#fffdf3;color:var(--paper-ink);font-family:Palatino Linotype,Book Antiqua,Georgia,serif;line-height:1.32;letter-spacing:0;text-align:left;transform:none;box-shadow:0 2px 2px #302b2330,0 16px 30px #302b2330,0 35px 50px -30px #302b2370}
+.paper.atelier-paper .ap-art{pointer-events:none}
+.paper.atelier-paper .ap-message{position:relative;z-index:2;min-width:0;}
+.paper.atelier-paper .ap-content{padding:1.7em;position:relative;flex:1;z-index:2;min-width:0}
+.paper.atelier-paper .greeting{font-family:inherit;font-size:1.28em;font-weight:400;font-style:normal;line-height:1.25;letter-spacing:0;margin:0 0 .75em}
+.paper.atelier-paper .letter-copy{font:inherit;font-size:1em;line-height:1.58;white-space:pre-wrap;overflow-wrap:anywhere;font-style:normal}
+.paper.atelier-paper .signoff{font:inherit;font-size:.88em;margin:1.2em 0 0;line-height:1.29;text-align:left;border:0}
+.paper.atelier-paper .signoff i{font-style:italic;font-size:1.13em}
+.ap-title{font-family:Palatino Linotype,Georgia,serif;font-size:2.15em;line-height:1.04;letter-spacing:-.05em;margin-bottom:.62em;font-weight:400}
+.ap-cover-title{font-family:Palatino Linotype,Georgia,serif;font-size:2.95em;line-height:.94;letter-spacing:-.065em;font-weight:400;white-space:pre-line}
+.ap-meta{font-family:Arial,sans-serif;font-size:.62em;font-weight:700;letter-spacing:.19em;line-height:1.5;text-transform:uppercase}
+.ap-subject{font-size:1.44em;font-style:italic;line-height:1.22;margin-bottom:1em;overflow-wrap:anywhere}
+.ap-rule{display:block;height:1px;background:currentColor;opacity:.28;margin:.7em 0 1.15em}
+.paper.atelier-paper.mini{--card-width:224px;width:var(--card-width,224px);max-width:none;min-width:0;min-height:220px;font-size:12px;flex-shrink:0;transform:rotate(var(--paper-angle,-3deg));transition:transform .6s cubic-bezier(.2,.8,.2,1),scale .6s cubic-bezier(.2,.8,.2,1);translate:0 var(--scroll-offset,0px)}
+.paper.atelier-paper.large{width:100%;max-width:100%;min-height:365px;font-size:15px;transform:none}
+.paper.atelier-paper.large .ap-content{padding:1.9em}
+.paper.atelier-paper.large .greeting{font-size:1.38em}
+.paper.atelier-paper.large .ap-message{overflow-wrap:anywhere}
+.paper.atelier-paper::after{content:'';position:absolute;inset:0;z-index:5;pointer-events:none;opacity:.23;background:linear-gradient(135deg,#fff7 0,transparent 18%,transparent 79%,#584d3c18 100%);mix-blend-mode:multiply}
+/* 1 — marble letterpress stationery */
+.paper.atelier-paper.ap-monogram{background:#fbf6e8;--paper-ink:#24483e}
+.ap-marble{position:absolute;inset:0;opacity:.30}
+.ap-formal-head{display:flex;flex-direction:column;align-items:center;gap:.4em;text-align:center}
+.ap-formal-head .paper.atelier-paper.ap-monogram{font:italic 2.8em/1 Georgia;letter-spacing:-.12em;color:#174e44}
+.ap-formal-head .paper.atelier-paper.ap-monogram span{font:normal .25em/1 Georgia;vertical-align:top;margin-left:.2em;color:#a98b40}
+.ap-formal-head .ap-meta{font-size:.52em;letter-spacing:.24em}
+.paper.atelier-paper.ap-monogram .ap-content{padding:1.9em 1.8em 1.5em;border:1px solid #b89d6340;margin:.55em}
+.ap-formal-foot{font:.56em Arial;letter-spacing:.24em;text-align:center;margin:2.1em 0 0;color:#7e7354}
+.paper.atelier-paper.ap-monogram .ap-rule{height:4px;border-top:1px solid #b39c65;border-bottom:1px solid #b39c65;background:none;opacity:.7}
+.style-ivory-classic .stationery-art{--mat:#e1dfd1;--mat2:#cbcdbd}
+/* 2 — dark celestial letter, engraving above the words */
+.paper.atelier-paper.ap-celestial{background:#122b33;--paper-ink:#f4e8c8;--paper-angle:3deg;border:1px solid #b6a170}
+.paper.atelier-paper.ap-celestial.mini{--card-width:210px;min-height:270px}
+.ap-sky{position:absolute;inset:0 0 auto;height:48%;opacity:.95;mask-image:linear-gradient(#000 65%,transparent)}
+.paper.atelier-paper.ap-celestial .ap-content{padding-top:7em;text-align:center}
+.paper.atelier-paper.ap-celestial .ap-meta{color:#d2b977;margin-bottom:.7em;letter-spacing:.22em}
+.paper.atelier-paper.ap-celestial .ap-title{font-size:1.75em;line-height:1.08;color:#f3e3bc;font-style:italic}
+.paper.atelier-paper.ap-celestial .greeting,.paper.atelier-paper.ap-celestial .signoff{text-align:center}
+.paper.atelier-paper.ap-celestial.large .ap-content{padding-top:10.5em}
+.style-midnight-archive .stationery-art{--mat:#819795;--mat2:#bac7ba}
+/* 3 — aged manuscript, irregular edges, rich ink and seal */
+.paper.atelier-paper.ap-manuscript{background:#e5ce90;--paper-ink:#513620;--paper-angle:-4deg;clip-path:polygon(.9% 1%,17% 0,39% 1%,55% 0,79% 1%,98% 0,100% 17%,99% 38%,100% 57%,98% 79%,99% 99%,71% 100%,51% 99%,30% 100%,1% 99%,0 72%,1% 50%,0 21%)}
+.ap-parchment{position:absolute;inset:0;opacity:.88}
+.paper.atelier-paper.ap-manuscript .ap-content{padding:1.85em 1.9em 1.55em}
+.paper.atelier-paper.ap-manuscript .ap-meta{color:#8b4b35;letter-spacing:.2em}
+.paper.atelier-paper.ap-manuscript .ap-title{font-style:italic;margin:.45em 0 .45em;color:#70452b;font-size:2.15em}
+.paper.atelier-paper.ap-manuscript .letter-copy::first-letter{float:left;font-size:2.55em;line-height:.9;margin:.12em .16em 0 0;color:#7d462e}
+.paper.atelier-paper.ap-manuscript .ap-seal{height:2.6em;width:2.6em;display:grid;place-items:center;position:absolute;bottom:1.2em;right:1.2em;border-radius:43% 52% 45% 49%;background:#7f3628;color:#edb88c;font:italic 1em Georgia;border:3px double #ab6550;box-shadow:1px 2px 3px #4e26183f;transform:rotate(-12deg)}
+.style-antique-vellum .stationery-art{--mat:#decaa0;--mat2:#b9a07a}
+/* 4 — floral folded card */
+.paper.atelier-paper.ap-rose-card{--paper-ink:#673a47;--paper-angle:2deg;background:#fff3eb}
+.paper.atelier-paper.ap-rose-card.mini{--card-width:255px;min-height:233px}
+.ap-rose-cover{height:11em;position:relative;display:grid;align-items:end;justify-items:center;background:#e3c4c8;overflow:hidden}
+.ap-rose-cover .ap-art{position:absolute;inset:0}
+.ap-rose-cover .ap-cover-title{position:relative;margin:.45em .35em .4em;color:#fff4e8;text-shadow:0 2px 12px #552b39;letter-spacing:-.04em;font-style:italic;font-size:2.7em}
+.paper.atelier-paper.ap-rose-card .ap-content{border-top:1px solid #d6acb6;background:linear-gradient(90deg,#c7a0a511,transparent 4%,#fff7ef 24%);padding:1.35em 1.7em}
+.paper.atelier-paper.ap-rose-card.mini .ap-message .signoff{margin-top:.7em}
+.paper.atelier-paper.ap-rose-card.large .ap-rose-cover{height:15em}
+.style-blush-pressed-rose .stationery-art{--mat:#e3c9c8;--mat2:#c6a3a7}
+/* 5 — burgundy damask and gilt foil romance */
+.paper.atelier-paper.ap-love-folio{--paper-ink:#672730;--paper-angle:-3deg;background:#612733;padding:.7em}
+.paper.atelier-paper.ap-love-folio.mini{--card-width:223px;min-height:280px}
+.ap-damask{position:absolute;inset:0;opacity:.9}
+.ap-love-inset{position:relative;z-index:1;background:#f9f0df;padding:.55em;flex:1;box-shadow:inset 0 0 .8em #6f39252b;border:1px solid #d4ae72}
+.ap-love-frame{padding:1.1em .9em;border:1px solid #c08c70;box-shadow:0 0 0 2px #f5e7cf inset,0 0 0 3px #c08c7070 inset;position:relative}
+.ap-love-heart{font-size:1.1em;text-align:center;color:#a26845;line-height:1;margin-bottom:.55em}
+.ap-love-frame .ap-title{font-style:italic;text-align:center;color:#6e2634;font-size:2.2em;margin:0 0 .65em}
+.ap-love-frame .ap-message .greeting{font-style:italic}
+.ap-love-frame .ap-message .signoff{text-align:right}
+.paper.atelier-paper.ap-love-folio.large{padding:1.1em}.paper.atelier-paper.ap-love-folio.large .ap-love-frame{padding:2em}
+.style-love-letter .stationery-art{--mat:#a67979;--mat2:#d4b9a6}
+/* 6 — apology, rainy print with understated correspondence */
+.paper.atelier-paper.ap-quiet-note{flex-direction:row;background:#f8f7ed;--paper-ink:#314941;--paper-angle:-1deg}
+.paper.atelier-paper.ap-quiet-note.mini{--card-width:270px;min-height:198px}
+.ap-quiet-art{position:relative;width:36%;flex-shrink:0;background:#b6c5b4;overflow:hidden}
+.ap-quiet-art .ap-art{height:100%;width:100%;position:absolute;inset:0;opacity:.94}
+.paper.atelier-paper.ap-quiet-note .ap-content{padding:1.45em 1.3em 1.4em}
+.paper.atelier-paper.ap-quiet-note .ap-title{font-size:2.13em;letter-spacing:-.045em;line-height:.94;color:#294e43}
+.paper.atelier-paper.ap-quiet-note .ap-rule{width:40%;margin:0 0 1em}
+.paper.atelier-paper.ap-quiet-note .letter-copy{font-size:.95em}
+.style-apology .stationery-art{--mat:#ced6c9;--mat2:#a7b9a9}
+/* 7 — botanical thank you card, generous two-page design */
+.paper.atelier-paper.ap-gratitude{flex-direction:row;--paper-ink:#59613a;background:#fffdf4;--paper-angle:2deg}
+.paper.atelier-paper.ap-gratitude.mini{--card-width:282px;min-height:200px}
+.ap-thanks-cover{position:relative;display:flex;align-items:end;width:46%;flex-shrink:0;overflow:hidden;box-shadow:1px 0 5px #6e5e3725}
+.ap-thanks-cover .ap-art{position:absolute;inset:0}
+.ap-thanks-cover .ap-cover-title{position:relative;color:#3f582e;font-style:italic;font-size:3.35em;padding:.43em .28em;text-shadow:0 1px #fffd}
+.paper.atelier-paper.ap-gratitude .ap-content{padding:1.4em 1.25em}
+.paper.atelier-paper.ap-gratitude .ap-message .greeting{font-style:italic}
+.style-thank-you .stationery-art{--mat:#dfdfbe;--mat2:#b8c1a0}
+/* 8 — birthday greeting card with bold typography over painted celebration */
+.paper.atelier-paper.ap-celebration{--paper-ink:#6c3927;background:#fff5e2;--paper-angle:4deg}
+.paper.atelier-paper.ap-celebration.mini{--card-width:229px;min-height:255px}
+.ap-birthday-cover{height:12em;position:relative;background:#ead5aa;display:grid;place-items:center;overflow:hidden}
+.ap-birthday-cover .ap-art{position:absolute;inset:0}
+.ap-birthday-cover .ap-cover-title{position:relative;transform:rotate(-5deg);font-weight:bold;text-align:center;color:#7c2e28;font-size:2.75em;line-height:.95;background:#fff2d8eb;padding:.39em .28em;outline:1px solid #fff9;box-shadow:0 3px 10px #6c3a2a1c}
+.paper.atelier-paper.ap-celebration .ap-content{padding:1.25em 1.4em;border-top:6px double #ca9468}
+.paper.atelier-paper.ap-celebration .signoff{margin-top:.7em!important}
+.style-birthday .stationery-art{--mat:#dfbc8f;--mat2:#a99072}
+/* 9 — embossed certificate, gold laurel framing */
+.paper.atelier-paper.ap-honours{--paper-ink:#574c31;background:#eee6d1;padding:.62em;--paper-angle:-2deg}
+.paper.atelier-paper.ap-honours.mini{--card-width:283px;min-height:196px}
+.ap-certificate-frame{position:relative;flex:1;text-align:center;padding:1.3em 1.45em .9em;border:3px double #a78b4e;background:#fff9e9;overflow:hidden}
+.ap-laurel{position:absolute;inset:0;opacity:.29;mask-image:linear-gradient(#000 0,#000 35%,transparent 90%)}
+.paper.atelier-paper.ap-honours .ap-title{font-size:2em;letter-spacing:-.06em;margin:.2em 0 .25em;position:relative;color:#92713d}
+.paper.atelier-paper.ap-honours .ap-meta{position:relative;color:#786341;font-size:.5em;margin-bottom:.8em}
+.paper.atelier-paper.ap-honours .greeting,.paper.atelier-paper.ap-honours .signoff{text-align:center}
+.paper.atelier-paper.ap-honours .greeting{font-size:1.4em;line-height:1.04;margin-bottom:.5em}
+.paper.atelier-paper.ap-honours .letter-copy{font-size:.94em}
+.paper.atelier-paper.ap-honours.large .ap-certificate-frame{padding:2em}
+.style-congratulations .stationery-art{--mat:#d5c6a1;--mat2:#b99d6f}
+/* 10 — illustrated green encouragement bookmark */
+.paper.atelier-paper.ap-growth{--paper-ink:#39583e;background:#f8f7e8;--paper-angle:-5deg}
+.paper.atelier-paper.ap-growth.mini{--card-width:161px;min-height:280px}
+.ap-growth-art{height:9.9em;width:100%;background-color:#d8e0c4}
+.paper.atelier-paper.ap-growth .ap-content{padding:1.35em 1.4em}
+.paper.atelier-paper.ap-growth .ap-title{font-style:italic;color:#3d6546;font-size:2.05em;line-height:.98}
+.paper.atelier-paper.ap-growth.large{max-width:300px;margin-inline:auto}
+.paper.atelier-paper.ap-growth.large .ap-growth-art{height:13em}
+.style-encouragement .stationery-art{--mat:#cad5b8;--mat2:#8ea88a}
+/* 11 — photographic farewell landscape */
+.paper.atelier-paper.ap-farewell{--paper-ink:#454739;background:#f8f4df;--paper-angle:2deg}
+.paper.atelier-paper.ap-farewell.mini{--card-width:272px;min-height:213px}
+.ap-farewell-art{height:9.4em;position:relative;overflow:hidden;background:#7b8b79;display:flex;align-items:end}
+.ap-farewell-art .ap-art{position:absolute;inset:0}
+.ap-farewell-art::before{content:'';position:absolute;inset:0;background:linear-gradient(transparent 10%,#1727189a);z-index:1}
+.ap-farewell-art .ap-title{z-index:2;position:relative;color:#fff7dd;font-size:2.05em;padding:.45em .6em;margin:0;font-style:italic;text-shadow:0 1px 6px #182a18}
+.paper.atelier-paper.ap-farewell .ap-content{padding:1.25em 1.6em}
+.paper.atelier-paper.ap-farewell.large .ap-farewell-art{height:14em}
+.style-goodbye .stationery-art{--mat:#c1bea4;--mat2:#a3ab9a}
+/* 12 — architectural editorial print */
+.paper.atelier-paper.ap-editorial{flex-direction:row;background:#f8f7f0;--paper-ink:#151f1a;--paper-angle:4deg}
+.paper.atelier-paper.ap-editorial.mini{--card-width:232px;min-height:246px}
+.ap-editorial-spine{width:19%;flex-shrink:0;background:#204d40;position:relative;overflow:hidden;display:flex;align-items:end;justify-content:center}
+.ap-editorial-spine .ap-art{position:absolute;inset:0;opacity:.65;mix-blend-mode:screen}
+.ap-editorial-spine .ap-meta{position:relative;writing-mode:vertical-rl;transform:rotate(180deg);color:#fff8d7;padding:1.2em .6em;font-size:.6em}
+.paper.atelier-paper.ap-editorial .ap-content{padding:1.7em 1.45em}
+.paper.atelier-paper.ap-editorial .ap-title{font-family:Arial,sans-serif;font-weight:700;font-size:2.05em;line-height:.98;letter-spacing:-.07em;color:#173d32}
+.paper.atelier-paper.ap-editorial .ap-rule{opacity:1;height:2px;background:#214b3e;width:22%}
+.paper.atelier-paper.ap-editorial .ap-message{font-family:Arial,sans-serif;font-size:.9em;line-height:1.5}
+.style-custom-letter .stationery-art{--mat:#cdd4c7;--mat2:#a2b2a3}
+/* 13 — genuine airmail correspondence */
+.paper.atelier-paper.ap-aerogram{--paper-ink:#254659;background:#fffaf0;--paper-angle:-3deg;padding:.65em}
+.paper.atelier-paper.ap-aerogram.mini{--card-width:255px;min-height:220px}
+.ap-air-border{background:repeating-linear-gradient(-45deg,#a04d43 0 12px,#fff9e7 12px 24px,#214c62 24px 36px,#fff9e7 36px 48px);position:absolute;inset:0}
+.ap-air-head{position:relative;z-index:1;background:#fffbef;display:flex;align-items:center;justify-content:space-between;padding:1.05em 1.3em .5em;border-bottom:1px dashed #8caaaf}
+.ap-air-head .ap-meta{color:#b05041;font-size:.63em;letter-spacing:.12em;font-family:Courier New,monospace}
+.ap-air-stamp{width:3em;height:3em;border:2px dotted #e9d7af;background-color:#c8b893;transform:rotate(8deg)}
+.paper.atelier-paper.ap-aerogram .ap-content{padding:1.3em;background:#fffbef}
+.paper.atelier-paper.ap-aerogram .ap-message{font-family:Courier New,monospace;font-size:.92em}
+.ap-air-foot{display:flex;justify-content:space-between;margin-top:1em;border-top:1px dotted #afc1c2;padding-top:.6em;font:italic .8em Georgia;color:#8b5440}
+.style-air-mail .stationery-art{--mat:#bbc9c9;--mat2:#d0c9b6}
+/* 14 — analogue typewritten dispatch */
+.paper.atelier-paper.ap-typed{--paper-ink:#3d392f;background:#f4eddb;--paper-angle:3deg;border-left:2px solid #a49a7d}
+.paper.atelier-paper.ap-typed.mini{--card-width:224px;min-height:235px}
+.ap-type-top{position:relative;height:7.7em;background:#9b8a6d;overflow:hidden;display:flex;align-items:end}
+.ap-type-top .ap-art{position:absolute;inset:0;filter:sepia(.25)}
+.ap-type-top .ap-meta{position:relative;padding:1em;background:#dfd2b4d9;color:#332919;font:.58em Courier New,monospace}
+.paper.atelier-paper.ap-typed .ap-content{padding:1.35em}
+.paper.atelier-paper.ap-typed .ap-title{font:bold 1.04em/1.2 Courier New,monospace;letter-spacing:.05em;text-transform:uppercase;border-bottom:1px dashed #9f947e;padding-bottom:.6em}
+.paper.atelier-paper.ap-typed .ap-message{font:.9em/1.5 Courier New,monospace}
+.ap-typed-end{text-align:center;font:.62em Courier New,monospace;margin-top:1em;color:#80735f}
+.style-typewriter .stationery-art{--mat:#cfbfa2;--mat2:#9f937a}
+/* 15 — open notebook with patterned cloth cover */
+.paper.atelier-paper.ap-notebook{--paper-ink:#514c38;flex-direction:row;background:#fff9e7;border:5px solid #746b50;border-radius:4px 7px 7px 4px;--paper-angle:-4deg}
+.paper.atelier-paper.ap-notebook.mini{--card-width:288px;min-height:177px}
+.ap-notebook-cover{width:40%;flex-shrink:0;position:relative;background:#dbe0c6;display:flex;flex-direction:column;justify-content:end;overflow:hidden;padding:.9em}
+.ap-notebook-cover .ap-art{position:absolute;inset:0;opacity:.78}
+.ap-notebook-cover .ap-cover-title{position:relative;font-style:italic;font-size:2.4em;color:#354b2e;line-height:.95;text-shadow:0 1px #fff9}
+.ap-notebook-cover .ap-meta{position:relative;font-size:.46em;color:#354b2e;margin-top:1em}
+.ap-spine{width:5px;flex-shrink:0;background:linear-gradient(90deg,#6a513636,#8a7755,#55452d38)}
+.paper.atelier-paper.ap-notebook .ap-content{padding:1.3em 1.1em;background:repeating-linear-gradient(#fff9e7 0,#fff9e7 18px,#aebcae55 19px,#fff9e7 20px)}
+.paper.atelier-paper.ap-notebook .ap-meta{margin-bottom:.8em}
+.paper.atelier-paper.ap-notebook .ap-message{font-style:italic;font-size:.91em}
+.style-personal-diary .stationery-art{--mat:#c6bba4;--mat2:#a9ae92}
+/* 16 — illustrated vintage postcard, back and front */
+.paper.atelier-paper.ap-postcard{--paper-ink:#535241;background:#fff7e4;flex-direction:row;--paper-angle:2deg;border:4px solid #fff8e5}
+.paper.atelier-paper.ap-postcard.mini{--card-width:287px;min-height:181px}
+.ap-postcard-face{width:49%;position:relative;flex-shrink:0;overflow:hidden;background:#b7b9a0;display:flex;align-items:end}
+.ap-postcard-face .ap-art{position:absolute;inset:0}
+.ap-postcard-face .ap-title{position:relative;color:#fff7d7;text-shadow:0 2px 6px #594b30;font-style:italic;font-size:1.8em;margin:.4em}
+.paper.atelier-paper.ap-postcard .ap-content{padding:.85em .9em;border-left:1px dashed #c6b698}
+.ap-postcard-top{display:flex;align-items:center;justify-content:space-between;margin:0 0 .7em}
+.ap-postcard-top .ap-meta{font:700 .52em Courier New,monospace;color:#8e7341}
+.ap-postage{height:2.4em;width:2.1em;border:2px dotted #b99a69}
+.paper.atelier-paper.ap-postcard .ap-message{font-size:.89em}
+.style-vintage-postcard .stationery-art{--mat:#d8c5a4;--mat2:#acb4a4}
+/* 17 — instant photo with handwritten caption and note */
+.paper.atelier-paper.ap-memory-print{--paper-ink:#55493a;background:#fffcf2;--paper-angle:5deg;padding:.65em .65em .2em}
+.paper.atelier-paper.ap-memory-print.mini{--card-width:185px;min-height:265px}
+.ap-memory-image{background:#fff;position:relative;box-shadow:inset 0 0 0 1px #d7cfb2}
+.ap-memory-image .ap-art{height:9.4em;filter:sepia(.3) contrast(.88)}
+.ap-memory-image>span{display:block;padding:.65em .2em;font:italic .8em Georgia;text-align:center}
+.paper.atelier-paper.ap-memory-print .ap-content{padding:.7em .65em 1em}
+.paper.atelier-paper.ap-memory-print .ap-title{font:italic 1.42em/1.1 Georgia;letter-spacing:-.03em}
+.paper.atelier-paper.ap-memory-print .ap-message{font-size:.9em}
+.paper.atelier-paper.ap-memory-print.large .ap-memory-image .ap-art{height:15em}
+.style-archival-photo .stationery-art{--mat:#c5b79e;--mat2:#d9d1b9}
+/* 18 — herbarium folio, real botanical detail */
+.paper.atelier-paper.ap-specimen{flex-direction:row;--paper-ink:#43553b;background:#f7f2df;--paper-angle:-2deg}
+.paper.atelier-paper.ap-specimen.mini{--card-width:274px;min-height:207px}
+.ap-specimen-art{width:44%;display:flex;flex-direction:column;position:relative;flex-shrink:0;padding:.55em;background:#e4e3ce;border-right:1px solid #b4b59b}
+.ap-specimen-art .ap-art{flex:1;min-height:9em;border:1px solid #a2ad86}
+.ap-specimen-art .ap-meta{text-align:center;font-size:.5em;margin-top:.8em;color:#617653;letter-spacing:.09em}
+.paper.atelier-paper.ap-specimen .ap-content{padding:1.6em 1.2em}
+.paper.atelier-paper.ap-specimen .ap-title{font-size:1.96em;font-style:italic;color:#48623b}
+.style-botanical-archive .stationery-art{--mat:#b7c5a4;--mat2:#d7dbc2}
+/* 19 — ticket-shaped time capsule */
+.paper.atelier-paper.ap-ticket{flex-direction:row;--paper-ink:#6a472d;background:#f7e6bf;--paper-angle:4deg;border:1px solid #aa8c4f;clip-path:polygon(0 0,100% 0,100% 44%,97.5% 50%,100% 56%,100% 100%,0 100%,0 56%,2.5% 50%,0 44%)}
+.paper.atelier-paper.ap-ticket.mini{--card-width:285px;min-height:164px}
+.ap-ticket-side{width:36%;flex-shrink:0;padding:1.2em .95em;display:flex;flex-direction:column;justify-content:space-between;background:radial-gradient(circle at 25% 20%,#f5de98,#c9a65d);border-right:2px dashed #af8c4c}
+.ap-ticket-side .ap-title{font:italic 2.05em/.98 Georgia;white-space:pre-line;color:#5a4228;margin:.4em 0}
+.ap-ticket-side .ap-meta{font-size:.55em}
+.ap-barcode{height:1.6em;background:repeating-linear-gradient(90deg,#5b4835 0 1px,transparent 1px 3px,#5b4835 3px 6px,transparent 6px 8px,#5b4835 8px 9px,transparent 9px 13px);opacity:.7}
+.paper.atelier-paper.ap-ticket .ap-content{padding:1.25em 1.2em}
+.paper.atelier-paper.ap-ticket .ap-content .ap-subject{font-size:1.2em;margin-bottom:.6em}
+.paper.atelier-paper.ap-ticket .ap-message{font-size:.93em}
+.style-time-capsule .stationery-art{--mat:#d7be86;--mat2:#bca572}
+/* 20 — full illustrated floral border, contrasted message panel */
+.paper.atelier-paper.ap-wildflower{background:#f8f5e7;--paper-ink:#556046;--paper-angle:-4deg}
+.paper.atelier-paper.ap-wildflower.mini{--card-width:220px;min-height:269px}
+.ap-wildflower-margin{position:absolute;inset:0}
+.paper.atelier-paper.ap-wildflower .ap-content{margin:1.4em 1em 1.45em 2.15em;background:#fffcf0eb;box-shadow:0 0 0 1px #bfbea5ad,0 6px 15px #5e6c3e17;padding:1.3em 1.2em}
+.paper.atelier-paper.ap-wildflower .ap-title{font-style:italic;font-size:2em;color:#456348}
+.paper.atelier-paper.ap-wildflower .ap-rule{width:55%;background:#869070;opacity:.65}
+.style-pressed-flowers .stationery-art{--mat:#cbd3b5;--mat2:#a3b99b}
+/* 21 — confidential folder with waxed security imprint */
+.paper.atelier-paper.ap-classified{background:#21352f;--paper-ink:#e3d7ba;--paper-angle:3deg;border:1px solid #354c3c;overflow:visible}
+.paper.atelier-paper.ap-classified.mini{--card-width:223px;min-height:234px;margin-top:12px}
+.ap-classified-tab{background:#21352f;border:1px solid #354c3c;border-bottom:0;border-radius:5px 5px 0 0;position:absolute;left:0;top:-1.25em;padding:.4em .8em .2em;font:.55em Courier New,monospace;letter-spacing:.08em;color:#d6c397}
+.paper.atelier-paper.ap-classified .ap-content{background:repeating-linear-gradient(135deg,#ffffff04 0 1px,transparent 1px 3px);padding:1.5em 1.4em}
+.ap-private-mark{display:flex;align-items:center;gap:.85em;padding:.7em 0;border-top:1px solid #a59368;border-bottom:1px solid #a59368;margin-bottom:1em;color:#c8b47f}
+.ap-private-mark>span{font:1.8em Georgia}
+.ap-private-mark .ap-meta{font:.56em Courier New,monospace}
+.paper.atelier-paper.ap-classified .ap-title{font:1.65em/1.05 Georgia;color:#f4e4bb;letter-spacing:-.04em}
+.paper.atelier-paper.ap-classified .ap-message{font:.93em/1.65 Courier New,monospace}
+.ap-private-foot{font:.53em Courier New,monospace;border-top:1px dashed #978c6a;margin-top:1.2em;padding-top:.7em;letter-spacing:.08em;color:#b6a87c}
+.style-secret-letter .stationery-art{--mat:#9cad9d;--mat2:#bdc4ac}
+/* 22 — future letter with full photographic masthead and dateline */
+.paper.atelier-paper.ap-future{--paper-ink:#25483a;background:#fbf7e9;--paper-angle:-2deg}
+.paper.atelier-paper.ap-future.mini{--card-width:228px;min-height:260px}
+.ap-future-head{position:relative;padding:1.2em 1.4em 1.45em;background:#446152;color:#faf0cf;overflow:hidden}
+.ap-future-head .ap-art{position:absolute;inset:0;opacity:.44;filter:grayscale(.5)}
+.ap-future-head::after{content:'';position:absolute;inset:0;background:linear-gradient(0deg,#254d3ac9,transparent)}
+.ap-future-head .ap-meta,.ap-future-head .ap-title{position:relative;z-index:1}
+.ap-future-head .ap-meta{font-size:.51em;margin-bottom:.7em;color:#e0dfc0}
+.ap-future-head .ap-title{font-style:italic;font-size:2.3em;margin:0;line-height:.99}
+.paper.atelier-paper.ap-future .ap-content{padding:1.45em 1.5em}
+.ap-future-foot{display:flex;justify-content:space-between;border-top:1px solid #adb8a0;padding:.8em 1.4em;font:.51em Arial;letter-spacing:.11em;color:#6c8165}
+.style-future-letter .stationery-art{--mat:#a6b9a6;--mat2:#bfc9b4}
+/* Gallery: large editorial print objects, quiet gallery surfaces and room for each silhouette. */
+.stationery-card .stationery-art{background:radial-gradient(ellipse at 24% 12%,#ffffff49,transparent 65%),linear-gradient(143deg,var(--mat,#e0e1d7),var(--mat2,#c5cabc));border:0;border-radius:2px;box-shadow:inset 0 0 0 1px #3b3c2912;overflow:hidden;perspective:1000px;transition:box-shadow .4s}
+.stationery-card:hover .stationery-art{box-shadow:0 10px 26px #33453626}
+.gallery-grid{gap:34px 22px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.gallery-grid .stationery-art{height:342px;padding:20px 12px}
+.gallery-grid .stationery-card .paper.atelier-paper.mini{scale:1.02}
+.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{transform:translateY(-6px) rotate(0deg);scale:1.06}
+.stationery-meta{padding:0 2px 4px}
+.stationery-meta h3{font-size:23px;line-height:1.1;font-weight:400;letter-spacing:-.035em}
+.stationery-meta .stationery-card span{font-size:12px}
+.editorial-gallery .stationery-card .paper.atelier-paper.mini{scale:.87}
+.editorial-gallery .stationery-card .stationery-art{height:244px}
+.editorial-gallery>.stationery-card:first-child .stationery-art{height:548px}
+.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini{width:var(--card-width,224px);min-height:280px;padding:.7em;font-size:12px;scale:1.6;transform:rotate(-3deg)}
+.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini .greeting{font-size:1.28em}.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini .letter-copy,.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini .signoff{font-size:1em}
+.editorial-gallery>.stationery-card:first-child:hover .paper.atelier-paper.mini{transform:translateY(-4px) rotate(0);scale:1.62}
+.picker-card>div{height:210px;background:radial-gradient(ellipse at 25% 12%,#f8f7ee,#d7dccf);padding:0}
+.picker-card .paper.atelier-paper.mini{width:var(--card-width,224px);min-width:0;transform:none;scale:.67;margin:0}
+.picker-card:hover .paper.atelier-paper.mini{scale:.71}
+.picker-card .paper.atelier-paper.mini .letter-copy{font-size:1em}
+@media(max-width:1180px){.gallery-grid .stationery-art{height:310px}.gallery-grid .stationery-card .paper.atelier-paper.mini{scale:.91}.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.95}.editorial-gallery .stationery-card .paper.atelier-paper.mini{scale:.76}.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini{scale:1.45}.editorial-gallery>.stationery-card:first-child:hover .paper.atelier-paper.mini{scale:1.46}}
+@media(max-width:960px){.gallery-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.gallery-grid .stationery-art{height:305px}.gallery-grid .stationery-card .paper.atelier-paper.mini{scale:.94}.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.97}.editorial-gallery .stationery-card .paper.atelier-paper.mini{scale:.74}.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini{scale:1.24}.editorial-gallery>.stationery-card:first-child:hover .paper.atelier-paper.mini{scale:1.25}}
+@media(max-width:780px){.editorial-gallery>.stationery-card:first-child .stationery-art{height:400px}.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini{scale:1.12}.editorial-gallery>.stationery-card:first-child:hover .paper.atelier-paper.mini{scale:1.13}.editorial-gallery .stationery-card .stationery-art{height:238px}.editorial-gallery .stationery-card .paper.atelier-paper.mini{scale:.75}.gallery-grid .stationery-art{height:280px}.gallery-grid .stationery-card .paper.atelier-paper.mini{scale:.84}.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.87}.paper.atelier-paper.large{font-size:13px;min-height:320px}.stationery-meta h3{font-size:19px}}
+@media(max-width:480px){.gallery-grid{gap:24px 12px}.gallery-grid .stationery-art{height:235px;padding:0}.gallery-grid .stationery-card .paper.atelier-paper.mini{scale:.67}.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.69}.editorial-gallery .stationery-card .paper.atelier-paper.mini{scale:.66}.editorial-gallery>.stationery-card:first-child .paper.atelier-paper.mini{scale:1.08}.editorial-gallery>.stationery-card:first-child:hover .paper.atelier-paper.mini{scale:1.09}.picker-card>div{height:174px}.picker-card .paper.atelier-paper.mini{scale:.53}.picker-card:hover .paper.atelier-paper.mini{scale:.55}.paper.atelier-paper.large{font-size:12px}.paper.atelier-paper.large .ap-content{padding:1.55em}.paper.atelier-paper.ap-love-folio.large .ap-love-frame{padding:1.5em}.paper.atelier-paper.ap-celestial.large .ap-content{padding-top:9.5em}}
+@media(prefers-reduced-motion:reduce){.paper.atelier-paper.mini{translate:none!important;transition:none!important}}
+/* Final print-fit polish. */
+.ap-love-inset{display:flex;flex-direction:column}
+.ap-love-frame{flex:1}
+.paper.atelier-paper.ap-love-folio.mini{padding:.95em}
+.ap-thanks-cover .ap-cover-title{background:linear-gradient(90deg,#fff8ddcc,#fff8dd78);margin:.18em .12em .22em;padding:.18em .16em;font-size:3em}
+.picker-card .paper.atelier-paper.ap-growth.mini{scale:.56}
+.picker-card:hover .paper.atelier-paper.ap-growth.mini{scale:.59}
+@media(max-width:480px){
+ .gallery-grid .stationery-card .paper.atelier-paper.mini{scale:.6}
+ .gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.62}
+ .gallery-grid .stationery-card .paper.atelier-paper:is(.ap-quiet-note,.ap-gratitude,.ap-honours,.ap-farewell,.ap-notebook,.ap-postcard,.ap-specimen,.ap-ticket).mini{scale:.51}
+ .gallery-grid .stationery-card:hover .paper.atelier-paper:is(.ap-quiet-note,.ap-gratitude,.ap-honours,.ap-farewell,.ap-notebook,.ap-postcard,.ap-specimen,.ap-ticket).mini{scale:.53}
+ .picker-card .paper.atelier-paper.mini{scale:.49}
+ .picker-card:hover .paper.atelier-paper.mini{scale:.51}
+ .picker-card .paper.atelier-paper.ap-growth.mini{scale:.46}
+ .picker-card:hover .paper.atelier-paper.ap-growth.mini{scale:.48}
+}
+@media(max-width:360px){.gallery-grid{grid-template-columns:1fr}.gallery-grid .stationery-art{height:300px}.gallery-grid .stationery-card .paper.atelier-paper.mini,.gallery-grid .stationery-card .paper.atelier-paper:is(.ap-quiet-note,.ap-gratitude,.ap-honours,.ap-farewell,.ap-notebook,.ap-postcard,.ap-specimen,.ap-ticket).mini{scale:.86}.gallery-grid .stationery-card:hover .paper.atelier-paper.mini{scale:.88}}
+.paper.atelier-paper.large{margin-inline:auto;max-width:42rem}
+.ap-letter-date{font-size:.76em;opacity:.75;margin-bottom:1em}
+.ap-placeholder{opacity:.55;font-style:italic}
+.ap-edit{display:block;width:100%;color:inherit;background:transparent;border:0;border-bottom:1px dashed currentColor;outline-offset:3px;margin-bottom:.55em;resize:vertical;font:inherit}
+textarea.ap-edit{min-height:7em}
+.ap-upload{border:1px solid currentColor;padding:.45em .8em;margin-top:1em;font-size:.8em}
+.ap-attachments{display:flex;flex-wrap:wrap;gap:.65em;margin-top:1.2em}
+.ap-attachments figure{padding:.5em;background:#fffdf3;color:#483c30;box-shadow:0 2px 6px #0002;max-width:100%;width:9em}
+.ap-attachments img{width:100%;height:auto;max-height:10em;object-fit:contain}
+.ap-attachments figcaption{margin-top:.35em;font:italic .75em Georgia;text-align:center;overflow-wrap:anywhere}
+.ap-message{user-select:text}
+.paper.atelier-paper.large .ap-manuscript .ap-content{padding-bottom:3em}
+.paper.atelier-paper.large.ap-manuscript .ap-content{padding-bottom:3em}
+@media(max-width:480px){.paper.atelier-paper.large.ap-notebook,.paper.atelier-paper.large.ap-postcard,.paper.atelier-paper.large.ap-gratitude,.paper.atelier-paper.large.ap-quiet-note,.paper.atelier-paper.large.ap-specimen{flex-direction:column}.paper.atelier-paper.large .ap-notebook-cover,.paper.atelier-paper.large .ap-postcard-face,.paper.atelier-paper.large .ap-thanks-cover,.paper.atelier-paper.large .ap-quiet-art,.paper.atelier-paper.large .ap-specimen-art{width:100%;min-height:12em}.paper.atelier-paper.large .ap-postcard-face .ap-title{z-index:1}.paper.atelier-paper.large .ap-spine{height:4px;width:100%}}
+/* Real writing desk and archive maintain their existing actions and backend data. */
+.ol-production-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ol-production-picker .picker-card{display:flex;flex-direction:column;gap:8px;text-align:left;min-width:0;padding:5px;background:white;border:1px solid #e1e4dc;border-radius:5px;cursor:pointer}
+.ol-production-picker .picker-card.chosen{outline:2px solid #134e4a;outline-offset:1px}
+.ol-production-picker .picker-card>div{display:flex;align-items:center;justify-content:center;height:150px;overflow:hidden;background:linear-gradient(145deg,var(--mat,#e4e5d9),var(--mat2,#c8cbb9))}
+.ol-production-picker .picker-card .atelier-paper.mini{scale:.43;transform:none}
+.ol-production-picker .picker-card:hover .atelier-paper.mini{scale:.46}
+.ol-production-picker .picker-card>span{font-size:11px;color:#134e4a;padding:3px 6px}
+.ol-legacy-picker-row{display:none}
+.ol-composer-preview>div{background:#f3f2e9!important;border-radius:6px!important;box-shadow:none!important}
+.ol-composer-controls{background:#fff;border:1px solid #eae4da;border-radius:6px;padding:24px;min-width:0}
+.ol-composer-preview .paper.atelier-paper.large{margin:0 auto}
+.ol-bureau-write{display:block;width:100%;padding:12px 16px;border-radius:4px;background:#134e4a;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+.ol-bureau-content{max-width:100%;min-width:0;width:100%}
+@media(min-width:1024px){
+ .ol-composer-preview{order:2}.ol-composer-controls{order:1}
+ .ol-bureau{display:grid;grid-template-columns:240px minmax(0,1fr);align-items:start;position:relative;gap:0}
+ .ol-bureau-sidebar{position:sticky;top:76px;align-self:start;background:#fff!important;border-right:1px solid #eae4da;min-height:calc(100vh - 76px)}
+ .ol-bureau-sidebar>div{padding:25px 16px!important}
+ .ol-bureau-sidebar>div>div:first-child{display:flex;flex-direction:column;align-items:stretch;gap:18px}
+ .ol-bureau-sidebar h1{font-size:26px!important;line-height:1.1}.ol-bureau-sidebar p{font-size:12px!important}
+ .ol-bureau-sidebar .ol-bureau-nav{display:flex;flex-direction:column;gap:3px;align-items:stretch;border:0;overflow:visible}
+ .ol-bureau-sidebar .ol-bureau-nav button{width:100%;border:0;border-radius:4px;padding:12px 8px;text-transform:none;font-family:system-ui,sans-serif;font-size:13px;letter-spacing:0}
+ .ol-bureau-sidebar .ol-bureau-nav button.bg-white\/40{background:#e7efea!important;color:#134e4a}
+ .ol-bureau-content{padding:32px!important}
+ .ol-bureau>div.sticky:not(.ol-bureau-sidebar){grid-column:1/-1}
+}
+@media(max-width:620px){.ol-production-picker{grid-template-columns:repeat(2,minmax(0,1fr))}.ol-composer-controls{padding:15px}}

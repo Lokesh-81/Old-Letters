@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { LetterTemplate, LetterCategory } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
 import { PaperSheet } from '../common/PaperSheet';
+import { AtelierPaper } from '../atelier/AtelierPaper';
+import { atelierDesigns } from '../atelier/designs';
 
 interface StationeryGalleryProps {
   selectedTemplateId: string;
@@ -214,6 +216,15 @@ export const StationeryGallery: React.FC<StationeryGalleryProps> = ({
         )}
       </div>
 
+      {/* Every card uses the same print composition as the actual letter. */}
+      <div className="ol-production-picker">
+        {filteredTemplates.filter(t => atelierDesigns[t.id]).map(t => (
+          <button type="button" key={t.id} className={`picker-card style-${t.id} ${t.id === activeTemplate.id ? 'chosen' : ''}`}
+            aria-pressed={t.id === activeTemplate.id} onClick={() => handleSelectSpecific(t)}>
+            <div className="stationery-art"><AtelierPaper template={t} mini /></div><span>{t.name}</span>
+          </button>
+        ))}
+      </div>
       {/* Interactive Tool Actions Bar (Fullscreen, Flip, Texture Inspect, Sound) */}
       <div className="flex items-center justify-between border-y border-[#eae4da] py-2.5 px-3 bg-white/70 backdrop-blur-xs text-xs font-sans text-stone-600">
         <div className="flex items-center gap-2 flex-wrap">
@@ -267,7 +278,7 @@ export const StationeryGallery: React.FC<StationeryGalleryProps> = ({
       </div>
 
       {/* ---------------- 1. TEMPLATE CARDS ROW (ABOVE THE LETTER) ---------------- */}
-      <div className="w-full">
+      <div className="w-full ol-legacy-picker-row">
         <div className="flex items-center justify-between mb-2.5 px-2">
           <span className="text-[10px] font-mono tracking-widest uppercase text-stone-500">
             TEMPLATE CARDS ({filteredTemplates.length} AVAILABLE) ↓

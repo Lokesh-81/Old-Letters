@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { LetterTemplate, LetterAttachment } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
+import { AtelierPaper } from '../atelier/AtelierPaper';
+import { atelierDesigns } from '../atelier/designs';
 
 interface PaperSheetProps {
   templateId?: string;
@@ -100,6 +102,14 @@ export const PaperSheet: React.FC<PaperSheetProps> = ({
 
   // Postcard front/back flip state
   const [postcardSide, setPostcardSide] = useState<'message' | 'front'>('message');
+
+  if (atelierDesigns[t.id] && !showReverseSide) {
+    return <AtelierPaper template={t} date={date} greeting={isEditing ? greeting : effectiveGreeting} content={content}
+      signoff={signoff} senderName={isEditing ? senderName : effectiveSender} recipientName={effectiveRecipient}
+      attachments={attachments} className={className} isEditing={isEditing}
+      onDateChange={onDateChange} onGreetingChange={onGreetingChange} onContentChange={onContentChange}
+      onSignoffChange={onSignoffChange} onSenderChange={onSenderChange} onUploadPhoto={onUploadPhoto} />;
+  }
 
   // Archetype flags (every template has its own distinct treatment)
   const isPostcard = t.id === 'vintage-postcard';
