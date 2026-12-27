@@ -110,28 +110,15 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     const defaultDeliveryAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
     try {
-      const savedSession = sessionStorage.getItem('old_letters_working_draft');
-      const savedLocal = localStorage.getItem('old_letters_working_draft');
-      const raw = savedSession || savedLocal;
-      if (raw) {
-        const rawLower = raw.toLowerCase();
-        // Discard any draft containing legacy demo/personal data
-        if (
-          rawLower.includes('vasantha') ||
-          rawLower.includes('correspondence.in') ||
-          rawLower.includes('lokesh') ||
-          rawLower.includes('hyderabad') ||
-          rawLower.includes('mumbai')
-        ) {
-          localStorage.removeItem('old_letters_working_draft');
-          sessionStorage.removeItem('old_letters_working_draft');
-        } else {
-          const parsed = JSON.parse(raw);
-          if (currentUser) {
-            parsed.senderName = currentUser.fullName || parsed.senderName;
-            parsed.senderEmail = currentUser.email || parsed.senderEmail;
-          }
-          return initialTemplateId && TEMPLATES.some(t => t.id === initialTemplateId) ? { ...parsed, templateId: initialTemplateId } : parsed;
+      const key='old_letters_working_draft:'+String(currentUser?.id||'anonymous');
+      const scoped=sessionStorage.getItem(key)||localStorage.getItem(key);
+      const raw=scoped||sessionStorage.getItem('old_letters_working_draft')||localStorage.getItem('old_letters_working_draft');
+      if(raw){
+        const parsed=JSON.parse(raw);
+        const owner=String(parsed.senderEmail||'').toLowerCase();
+        if(scoped || (currentUser?.email && owner===currentUser.email.toLowerCase())){
+          if(currentUser){parsed.senderName=currentUser.fullName||parsed.senderName;parsed.senderEmail=currentUser.email||parsed.senderEmail;}
+          return initialTemplateId&&TEMPLATES.some(t=>t.id===initialTemplateId)?{...parsed,templateId:initialTemplateId}:parsed;
         }
       }
     } catch {
@@ -170,7 +157,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   const [personalMessageChoice, setPersonalMessageChoice] = useState<'LETTER_ONLY' | 'VOICE' | 'VIDEO'>(() => {
     if (draft.personalMessageType) return draft.personalMessageType;
     try {
-      const saved = sessionStorage.getItem('old_letters_enclosure');
+      const saved = sessionStorage.getItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed?.type) return parsed.type;
@@ -232,7 +219,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       };
     }
     try {
-      const saved = sessionStorage.getItem('old_letters_enclosure');
+      const saved = sessionStorage.getItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -252,9 +239,9 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   useEffect(() => {
     try {
       if (personalMessageEnclosure) {
-        sessionStorage.setItem('old_letters_enclosure', JSON.stringify(personalMessageEnclosure));
+        sessionStorage.setItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'), JSON.stringify(personalMessageEnclosure));
       } else {
-        sessionStorage.removeItem('old_letters_enclosure');
+        sessionStorage.removeItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
       }
     } catch {}
   }, [personalMessageEnclosure]);
@@ -275,8 +262,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       const next = { ...prev, ...updates };
       try {
         const serialized = JSON.stringify(next);
-        localStorage.setItem('old_letters_working_draft', serialized);
-        sessionStorage.setItem('old_letters_working_draft', serialized);
+        localStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
+        sessionStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
       } catch {}
       return next;
     });
@@ -364,8 +351,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     setSaveIndicator('typing');
     try {
       const serialized = JSON.stringify(draft);
-      localStorage.setItem('old_letters_working_draft', serialized);
-      sessionStorage.setItem('old_letters_working_draft', serialized);
+      localStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
+      sessionStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
     } catch {}
     const timer = setTimeout(() => {
       setSaveIndicator('saved');
@@ -550,8 +537,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     // IMPORTANT PRODUCT RULE: Must be authenticated to post a letter
     if (!currentUser) {
       try {
-        localStorage.setItem('old_letters_working_draft', JSON.stringify(draft));
-        sessionStorage.setItem('old_letters_working_draft', JSON.stringify(draft));
+        localStorage.setItem('old_letters_working_draft:anonymous', JSON.stringify(draft));
+        sessionStorage.setItem('old_letters_working_draft:anonymous', JSON.stringify(draft));
       } catch {}
       if (onRequestAuth) {
         onRequestAuth('post');
@@ -629,10 +616,10 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       };
 
       try {
-        localStorage.removeItem('old_letters_working_draft');
-        sessionStorage.removeItem('old_letters_working_draft');
+        localStorage.removeItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'));
+        sessionStorage.removeItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'));
         sessionStorage.removeItem('old_letters_confirmed_payment');
-        sessionStorage.removeItem('old_letters_enclosure');
+        sessionStorage.removeItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
       } catch {}
 
       setGeneratedDeliveryToken(result.deliveryToken);

@@ -8,6 +8,9 @@
 
 import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
+import {isProduction,testOnly} from './server-security';
+
+function escapeHtml(v:unknown):string {return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]||c));}
 
 export const SENDER_EMAIL = 'oldletters.mailroom@gmail.com';
 export const SENDER_NAME = 'OLD-LETTERS';
@@ -48,6 +51,8 @@ export function getTransporter(): Transporter | null {
       host,
       port,
       secure,
+      requireTLS: !secure,
+      tls:{minVersion:'TLSv1.2',rejectUnauthorized:true},
       auth: {
         user,
         pass,
@@ -89,14 +94,8 @@ export interface EmailLogEntry {
  * Never logs letter body, OTP plaintext, passwords, API keys, or private secrets.
  */
 export function logEmailDispatch(entry: EmailLogEntry): void {
-  const ts = entry.timestamp || new Date().toISOString();
-  console.log(`[OLD-LETTERS EMAIL DISPATCH]
-event: ${entry.type}
-recipient: ${entry.to}
-paymentId: ${entry.paymentId || entry.dispatchRef || 'N/A'}
-letterId: ${entry.letterId || 'N/A'}
-timestamp: ${ts}
-status: ${entry.status}${entry.error ? `\nprovider error: ${entry.error}` : ''}`);
+  console.log('[OLD-LETTERS EMAIL DISPATCH]',{event:entry.type,timestamp:entry.timestamp||new Date().toISOString(),status:entry.status});
+
 }
 
 /**
@@ -110,10 +109,11 @@ export async function sendMail(
   const transporter = getTransporter();
 
   if (!transporter) {
+    if(isProduction())return {success:false,error:'Mail transport unavailable.'};
     // When SMTP credentials are not configured (local development or test runs),
     // simulate successful postal queueing so tests and development flow reliably.
     const simMessageId = `sim_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-    console.log(`[OLD-LETTERS Mailroom] Notice: Gmail SMTP not configured. Simulated dispatch to ${options.to}. Subject: "${options.subject}" (ID: ${simMessageId})`);
+    console.log("[OLD-LETTERS Mailroom] Simulated non-production dispatch.");
     return {
       success: true,
       messageId: simMessageId,
@@ -131,13 +131,13 @@ export async function sendMail(
       headers: options.headers,
     });
 
-    console.log(`[OLD-LETTERS Mailroom] Email successfully dispatched to ${options.to}. Subject: "${options.subject}" (ID: ${info.messageId})`);
+    console.log("[OLD-LETTERS Mailroom] Email dispatched.");
     return { success: true, messageId: info.messageId };
   } catch (err: any) {
     // Sanitized logging without exposing credentials or internal states
     const safeMessage = err && typeof err.message === 'string' ? err.message : 'Unknown SMTP transmission error';
-    console.error(`[OLD-LETTERS Mailroom] SMTP delivery error to ${options.to}:`, safeMessage);
-    return { success: false, error: safeMessage };
+    console.error('[OLD-LETTERS Mailroom] SMTP delivery failed.',err?.code||'smtp_error');
+    return { success: false, error: 'Mail delivery failed.' };
   }
 }
 
@@ -256,25 +256,25 @@ export async function sendLetterDispatchedSenderEmail(params: {
   const subject = 'Your letter has been dispatched · OLD-LETTERS';
   const html = emailWrapper(
     'Your letter has been dispatched',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.senderName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.senderName)},</p>
       <p>
-        Your correspondence to <strong>${params.recipientName}</strong> has been sealed with ceremony and entrusted to the OLD-LETTERS archival vault.
+        Your correspondence to <strong>${escapeHtml(params.recipientName)}</strong> has been sealed with ceremony and entrusted to the OLD-LETTERS archival vault.
       </p>
       <div style="background-color: #f7f6f2; border-left: 3px solid #134e4a; padding: 14px 18px; margin: 20px 0; border-radius: 0 4px 4px 0;">
         <table width="100%" border="0" cellspacing="0" cellpadding="4" style="font-size: 12px; font-family: monospace;">
           <tr>
             <td style="color: #78716c; width: 40%;">RECIPIENT:</td>
-            <td style="color: #141618; font-weight: bold;">${params.recipientName}</td>
+            <td style="color: #141618; font-weight: bold;">${escapeHtml(params.recipientName)}</td>
           </tr>
           <tr>
             <td style="color: #78716c;">DISPATCH REF:</td>
-            <td style="color: #141618; font-weight: bold;">${params.trackingCode}</td>
+            <td style="color: #141618; font-weight: bold;">${escapeHtml(params.trackingCode)}</td>
           </tr>
           <tr>
             <td style="color: #78716c;">CORRESPONDENCE:</td>
-            <td style="color: #141618;">${params.letterType}</td>
+            <td style="color: #141618;">${escapeHtml(params.letterType)}</td>
           </tr>
           <tr>
             <td style="color: #78716c;">EXPECTED ARRIVAL:</td>
@@ -304,7 +304,7 @@ export async function sendLetterDispatchedSenderEmail(params: {
     to: params.senderEmail,
     subject,
     html,
-    text: `Your letter to ${params.recipientName} has been dispatched (Ref: ${params.trackingCode}). Scheduled arrival: ${params.scheduledArrivalFormatted}. It will remain sealed for ${params.waitingHours} hours.`,
+    text: `Your letter to ${escapeHtml(params.recipientName)} has been dispatched (Ref: ${escapeHtml(params.trackingCode)}). Scheduled arrival: ${params.scheduledArrivalFormatted}. It will remain sealed for ${params.waitingHours} hours.`,
   });
 }
 
@@ -323,11 +323,11 @@ export async function sendLetterDispatchedRecipientEmail(params: {
   const subject = 'Someone has sent you a letter · OLD-LETTERS';
   const html = emailWrapper(
     'Someone has sent you a letter',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.recipientName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.recipientName)},</p>
       <p>
-        Someone (${params.senderName ? `<strong>${params.senderName}</strong>` : 'A sender'}) has sent you a private letter through <strong>OLD-LETTERS</strong>.
+        Someone (${params.senderName ? `<strong>${escapeHtml(params.senderName)}</strong>` : 'A sender'}) has sent you a private letter through <strong>OLD-LETTERS</strong>.
       </p>
       <p>
         The letter has been sealed in wax and is currently in transit. In keeping with the tradition of mindful correspondence, it is intentionally unavailable until the appointed arrival time.
@@ -361,7 +361,7 @@ export async function sendLetterDispatchedRecipientEmail(params: {
     to: params.recipientEmail,
     subject,
     html,
-    text: `Someone has sent you a letter through OLD-LETTERS (Ref: ${params.trackingCode}). It is currently in transit and scheduled to arrive on ${params.scheduledArrivalFormatted}. Track status: ${params.recipientUrl}`,
+    text: `Someone has sent you a letter through OLD-LETTERS (Ref: ${escapeHtml(params.trackingCode)}). It is currently in transit and scheduled to arrive on ${params.scheduledArrivalFormatted}. Track status: ${params.recipientUrl}`,
   });
 }
 
@@ -379,11 +379,11 @@ export async function sendHalfwaySenderEmail(params: {
   const subject = 'Your letter is still in transit · OLD-LETTERS';
   const html = emailWrapper(
     'Your letter is still in transit',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.senderName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.senderName)},</p>
       <p>
-        Your correspondence to <strong>${params.recipientName}</strong> has completed 24 hours of its intentional journey.
+        Your correspondence to <strong>${escapeHtml(params.recipientName)}</strong> has completed 24 hours of its intentional journey.
       </p>
       <div style="background-color: #f7f6f2; border-left: 3px solid #134e4a; padding: 14px 18px; margin: 20px 0; border-radius: 0 4px 4px 0; font-family: monospace; font-size: 12px;">
         <div style="margin-bottom: 4px;"><strong>STATUS:</strong> <span style="color: #134e4a;">SEALED / IN TRANSIT</span></div>
@@ -405,7 +405,7 @@ export async function sendHalfwaySenderEmail(params: {
     to: params.senderEmail,
     subject,
     html,
-    text: `Your letter to ${params.recipientName} (Ref: ${params.trackingCode}) is still in transit. Approximately 24 hours remaining until arrival on ${params.scheduledArrivalFormatted}.`,
+    text: `Your letter to ${escapeHtml(params.recipientName)} (Ref: ${escapeHtml(params.trackingCode)}) is still in transit. Approximately 24 hours remaining until arrival on ${params.scheduledArrivalFormatted}.`,
   });
 }
 
@@ -422,9 +422,9 @@ export async function sendHalfwayRecipientEmail(params: {
   const subject = 'Your letter is still in transit · OLD-LETTERS';
   const html = emailWrapper(
     'Your letter is still in transit',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.recipientName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.recipientName)},</p>
       <p>
         The letter dispatched for you is halfway through its journey through the correspondence vault.
       </p>
@@ -449,7 +449,7 @@ export async function sendHalfwayRecipientEmail(params: {
     to: params.recipientEmail,
     subject,
     html,
-    text: `Your letter (Ref: ${params.trackingCode}) is still in transit. Approximately 24 hours remaining until arrival on ${params.scheduledArrivalFormatted}. Track: ${params.recipientUrl}`,
+    text: `Your letter (Ref: ${escapeHtml(params.trackingCode)}) is still in transit. Approximately 24 hours remaining until arrival on ${params.scheduledArrivalFormatted}. Track: ${params.recipientUrl}`,
   });
 }
 
@@ -467,9 +467,9 @@ export async function sendPreArrivalOtpRecipientEmail(params: {
   const subject = 'Your letter will arrive shortly · Verification required';
   const html = emailWrapper(
     'Your letter will arrive shortly · Verification required',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.recipientName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.recipientName)},</p>
       <p>
         Your incoming letter has nearly completed its 48-hour journey and will become available in approximately <strong>30 minutes</strong> (${params.scheduledArrivalFormatted}).
       </p>
@@ -502,7 +502,7 @@ export async function sendPreArrivalOtpRecipientEmail(params: {
     to: params.recipientEmail,
     subject,
     html,
-    text: `Your letter (Ref: ${params.trackingCode}) will arrive in approximately 30 minutes at ${params.scheduledArrivalFormatted}. Your verification code is ${params.otpCode}. Open letter: ${params.recipientUrl}`,
+    text: `Your letter (Ref: ${escapeHtml(params.trackingCode)}) will arrive in approximately 30 minutes at ${params.scheduledArrivalFormatted}. Your verification code is ${params.otpCode}. Open letter: ${params.recipientUrl}`,
   });
 }
 
@@ -531,9 +531,9 @@ export async function sendArrivalRecipientEmail(params: {
 
   const html = emailWrapper(
     'Your Letter Has Arrived · OLD-LETTERS',
-    `DISPATCH REF: ${params.trackingCode}`,
+    `DISPATCH REF: ${escapeHtml(params.trackingCode)}`,
     `
-      <p style="margin-top: 0;">Dear ${params.recipientName},</p>
+      <p style="margin-top: 0;">Dear ${escapeHtml(params.recipientName)},</p>
       <p style="font-size: 16px; color: #134e4a; font-family: serif; font-style: italic;">
         Your letter has arrived. The 48-hour wait is complete. The seal may now be broken.
       </p>
@@ -567,7 +567,7 @@ export async function sendArrivalRecipientEmail(params: {
     to: params.recipientEmail,
     subject,
     html,
-    text: `Your letter (Ref: ${params.trackingCode}) has arrived! The 48-hour wait is complete.${params.hasApprovedMedia ? '\n\nYour personal message enclosure is now available.' : ''}\n\nRead your delivered letter now: ${params.recipientUrl}`,
+    text: `Your letter (Ref: ${escapeHtml(params.trackingCode)}) has arrived! The 48-hour wait is complete.${params.hasApprovedMedia ? '\n\nYour personal message enclosure is now available.' : ''}\n\nRead your delivered letter now: ${params.recipientUrl}`,
   });
 }
 
@@ -591,18 +591,18 @@ export async function sendPaymentSubmittedSenderEmail(params: {
 
   const html = emailWrapper(
     'Payment Submitted for Verification · OLD-LETTERS',
-    `PAYMENT REF: ${params.paymentId}`,
+    `PAYMENT REF: ${escapeHtml(params.paymentId)}`,
     `
       <p style="margin-top: 0;">Dear ${params.senderName || 'Correspondent'},</p>
       <p>
         Your payment reference has been submitted to the Central Correspondence Bureau and is currently awaiting administrative verification.
       </p>
       <div style="background-color: #f7f6f2; border-left: 3px solid #0d9488; padding: 14px 18px; margin: 20px 0; border-radius: 0 4px 4px 0; font-family: monospace; font-size: 12px;">
-        <div style="margin-bottom: 4px;"><strong>PAYMENT ID:</strong> ${params.paymentId}</div>
-        <div style="margin-bottom: 4px;"><strong>UPI UTR REF:</strong> ${params.upiReference}</div>
+        <div style="margin-bottom: 4px;"><strong>PAYMENT ID:</strong> ${escapeHtml(params.paymentId)}</div>
+        <div style="margin-bottom: 4px;"><strong>UPI UTR REF:</strong> ${escapeHtml(params.upiReference)}</div>
         <div style="margin-bottom: 4px;"><strong>AMOUNT:</strong> ₹${params.amount} ${currency}</div>
         <div style="margin-bottom: 4px;"><strong>SELECTION:</strong> ${mediaLabel}</div>
-        ${params.recipientName ? `<div style="margin-bottom: 4px;"><strong>RECIPIENT:</strong> ${params.recipientName}</div>` : ''}
+        ${params.recipientName ? `<div style="margin-bottom: 4px;"><strong>RECIPIENT:</strong> ${escapeHtml(params.recipientName)}</div>` : ''}
         ${params.letterReference ? `<div style="margin-bottom: 4px;"><strong>LETTER REF:</strong> ${params.letterReference}</div>` : ''}
         <div><strong>STATUS:</strong> <span style="color: #d97706; font-weight: bold;">PENDING VERIFICATION</span></div>
       </div>
@@ -616,7 +616,7 @@ export async function sendPaymentSubmittedSenderEmail(params: {
     to: params.senderEmail,
     subject,
     html,
-    text: `OLD-LETTERS — Payment Submitted for Verification\n\nPayment ID: ${params.paymentId}\nUTR: ${params.upiReference}\nAmount: ₹${params.amount} ${currency}\nSelection: ${mediaLabel}\nStatus: Pending Verification\n\nOur bureau staff will verify your payment against our postal bank records.`,
+    text: `OLD-LETTERS — Payment Submitted for Verification\n\nPayment ID: ${escapeHtml(params.paymentId)}\nUTR: ${escapeHtml(params.upiReference)}\nAmount: ₹${params.amount} ${currency}\nSelection: ${mediaLabel}\nStatus: Pending Verification\n\nOur bureau staff will verify your payment against our postal bank records.`,
   });
 }
 
@@ -648,12 +648,12 @@ export async function sendPaymentApprovedEmail(params: {
       </p>
       <div style="background-color: #f7f6f2; border-left: 3px solid #047857; padding: 14px 18px; margin: 20px 0; border-radius: 0 4px 4px 0; font-family: monospace; font-size: 12px;">
         <div style="margin-bottom: 4px;"><strong>PAYMENT ID:</strong> ${params.orderReference}</div>
-        ${params.upiReference ? `<div style="margin-bottom: 4px;"><strong>UPI UTR:</strong> ${params.upiReference}</div>` : ''}
+        ${params.upiReference ? `<div style="margin-bottom: 4px;"><strong>UPI UTR:</strong> ${escapeHtml(params.upiReference)}</div>` : ''}
         <div style="margin-bottom: 4px;"><strong>AMOUNT:</strong> ₹${params.amount} ${currency}</div>
         <div style="margin-bottom: 4px;"><strong>ENCLOSURE:</strong> ${params.featureName || mediaLabel}</div>
         <div><strong>STATUS:</strong> <span style="color: #047857; font-weight: bold;">APPROVED</span></div>
       </div>
-      ${params.adminNote ? `<p style="font-size: 13px; color: #57534e; font-style: italic;">Bureau Note: &ldquo;${params.adminNote}&rdquo;</p>` : ''}
+      ${params.adminNote ? `<p style="font-size: 13px; color: #57534e; font-style: italic;">Bureau Note: &ldquo;${escapeHtml(params.adminNote)}&rdquo;</p>` : ''}
       <p style="font-size: 13px; color: #57534e;">
         Your personal voice/video message enclosure has been verified and will accompany your letter upon delivery.
       </p>
@@ -664,7 +664,7 @@ export async function sendPaymentApprovedEmail(params: {
     to: params.userEmail,
     subject,
     html,
-    text: `OLD-LETTERS — Payment Verified\n\nPayment ID: ${params.orderReference}\nAmount: ₹${params.amount} ${currency}\n${params.upiReference ? `UTR: ${params.upiReference}\n` : ''}Status: APPROVED\nPersonal Message Type: ${params.featureName || mediaLabel}\n\nYour personal voice/video enclosure will accompany your letter upon delivery.`,
+    text: `OLD-LETTERS — Payment Verified\n\nPayment ID: ${params.orderReference}\nAmount: ₹${params.amount} ${currency}\n${params.upiReference ? `UTR: ${escapeHtml(params.upiReference)}\n` : ''}Status: APPROVED\nPersonal Message Type: ${params.featureName || mediaLabel}\n\nYour personal voice/video enclosure will accompany your letter upon delivery.`,
   });
 }
 
@@ -693,10 +693,10 @@ export async function sendPaymentIssueEmail(params: {
       </p>
       <div style="background-color: #fef2f2; border-left: 3px solid #dc2626; padding: 14px 18px; margin: 20px 0; border-radius: 0 4px 4px 0; font-size: 13px; color: #991b1b; font-family: monospace;">
         <div style="margin-bottom: 4px;"><strong>PAYMENT ID:</strong> ${params.orderReference}</div>
-        ${params.upiReference ? `<div style="margin-bottom: 4px;"><strong>UPI UTR:</strong> ${params.upiReference}</div>` : ''}
+        ${params.upiReference ? `<div style="margin-bottom: 4px;"><strong>UPI UTR:</strong> ${escapeHtml(params.upiReference)}</div>` : ''}
         <div style="margin-bottom: 4px;"><strong>AMOUNT:</strong> ₹${params.amount} ${currency}</div>
         <div style="margin-bottom: 4px;"><strong>STATUS:</strong> <span style="font-weight: bold;">VERIFICATION FAILED (REJECTED)</span></div>
-        ${params.adminNote ? `<div style="margin-top: 6px;"><strong>ADMIN NOTE:</strong> ${params.adminNote}</div>` : ''}
+        ${params.adminNote ? `<div style="margin-top: 6px;"><strong>ADMIN NOTE:</strong> ${escapeHtml(params.adminNote)}</div>` : ''}
       </div>
       <p style="font-size: 13px; color: #44403c; font-weight: 600;">
         Important: Your letter will be dispatched and delivered as scheduled, but the personal voice/video enclosure will NOT accompany the letter upon arrival.
@@ -711,7 +711,7 @@ export async function sendPaymentIssueEmail(params: {
     to: params.userEmail,
     subject,
     html,
-    text: `OLD-LETTERS — Payment Verification Failed\n\nYour payment reference could not be verified. The UPI / UTR transaction details provided could not be confirmed.\n\nPayment ID: ${params.orderReference}\nAmount: ₹${params.amount} ${currency}\n${params.upiReference ? `UTR: ${params.upiReference}\n` : ''}Status: REJECTED\n${params.adminNote ? `Reason: ${params.adminNote}\n` : ''}\nImportant: Your letter will continue and be delivered as scheduled, but the personal voice/video enclosure will NOT accompany the letter upon arrival.`,
+    text: `OLD-LETTERS — Payment Verification Failed\n\nYour payment reference could not be verified. The UPI / UTR transaction details provided could not be confirmed.\n\nPayment ID: ${params.orderReference}\nAmount: ₹${params.amount} ${currency}\n${params.upiReference ? `UTR: ${escapeHtml(params.upiReference)}\n` : ''}Status: REJECTED\n${params.adminNote ? `Reason: ${escapeHtml(params.adminNote)}\n` : ''}\nImportant: Your letter will continue and be delivered as scheduled, but the personal voice/video enclosure will NOT accompany the letter upon arrival.`,
   });
 }
 

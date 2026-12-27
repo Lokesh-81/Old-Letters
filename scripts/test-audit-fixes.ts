@@ -270,7 +270,7 @@ async function runAuditTests() {
   const originalLog = console.log;
   let logText = '';
   console.log = (...args: any[]) => {
-    logText += args.join(' ') + '\n';
+    logText += args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n';
   };
   try {
     logEmailDispatch({
@@ -282,17 +282,19 @@ async function runAuditTests() {
       error: 'SMTP simulated transmission timeout',
       timestamp: new Date().toISOString(),
     });
-    logOutputCaptured = logText.includes('event: PAYMENT_SUBMITTED') &&
-      logText.includes('recipient: sender@example.com') &&
-      logText.includes('paymentId: PAY-1001') &&
-      logText.includes('letterId: ltr-999') &&
-      logText.includes('provider error: SMTP simulated transmission timeout');
+    logOutputCaptured = logText.includes('"event":"PAYMENT_SUBMITTED"') &&
+      logText.includes('"status":"FAILED"') &&
+      logText.includes('"timestamp":') &&
+      !logText.includes('sender@example.com') &&
+      !logText.includes('PAY-1001') &&
+      !logText.includes('ltr-999') &&
+      !logText.includes('SMTP simulated transmission timeout');
   } finally {
     console.log = originalLog;
   }
   assert(
     logOutputCaptured,
-    'Structured Logging: logs event, recipient, paymentId, letterId, timestamp, and provider error'
+    'Structured logging includes event/status/time without recipient, record IDs or provider error details'
   );
 
   console.log('\n===============================================================');

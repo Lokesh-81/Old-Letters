@@ -10,9 +10,11 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/test-audit-fixes.ts && tsx scripts/test-production-audit.ts && tsx scripts/test-security-privacy-audit.ts && tsx scripts/test-end-to-end-production-audit.ts && tsx scripts/test-newsletter-subscription.ts",
+    "test": "node --import tsx scripts/test-audit-fixes.ts && node --import tsx scripts/test-production-audit.ts && node --import tsx scripts/test-security-privacy-audit.ts && node --import tsx scripts/test-end-to-end-production-audit.ts && node --import tsx scripts/test-newsletter-subscription.ts && npm run test:security",
     "test:backend": "tsx scripts/test-backend.ts",
-    "test:newsletter": "tsx scripts/test-newsletter-subscription.ts"
+    "test:newsletter": "tsx scripts/test-newsletter-subscription.ts",
+    "test:security": "node --import tsx scripts/test-security-hardening.ts",
+    "security:migrate": "node --import tsx scripts/migrate-private-data.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

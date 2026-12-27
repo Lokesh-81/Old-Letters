@@ -21,7 +21,7 @@ function fail(name: string, err: any) {
   process.exit(1);
 }
 
-const JWT_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'old-letters-super-confidential-secret-key-1892';
+const JWT_SECRET = crypto.randomBytes(32).toString('hex');
 
 async function runAuditTests() {
   console.log('===================================================================');
@@ -35,7 +35,7 @@ async function runAuditTests() {
 
     // Verify recipient OTP/passphrase verification check is enforced on media streaming
     assert.ok(
-      serverFile.includes('isRecipientSessionVerified(req, letter._id.toString())'),
+      serverFile.includes('isRecipientSessionVerified(req, letter._id.toString(),tokenHash)'),
       'Media streaming must enforce isRecipientSessionVerified for OTP/passphrase gated letters'
     );
     pass('Delivery media endpoint checks recipient verification session');
@@ -84,7 +84,7 @@ async function runAuditTests() {
     pass('Cancelled letter returns HTTP 410 Gone');
 
     assert.ok(
-      serverFile.includes('revoked: { $ne: true }'),
+      /revoked:\s*\{\s*\$ne:\s*true\s*\}/.test(serverFile),
       'Delivery token lookup must reject revoked tokens'
     );
     pass('Delivery token lookup strictly filters out revoked tokens (revoked !== true)');
@@ -98,10 +98,10 @@ async function runAuditTests() {
     const serverFile = fs.readFileSync(path.resolve('server.ts'), 'utf-8');
 
     // Both auth request-otp and delivery request-otp must never leak devOtpHint in production
-    const matches = serverFile.match(/devOtpHint:\s*\(!isEmailConfigured\(\)\s*&&\s*!isProdEnv\)\s*\?\s*otpCode\s*:\s*undefined/g);
+    const matches = serverFile.match(/devOtpHint:\s*\(!isEmailConfigured\(\)\s*&&\s*testOnly\(\)\)\s*\?\s*otpCode\s*:\s*undefined/g);
     assert.ok(
       matches && matches.length >= 2,
-      'Both request-otp endpoints must guard devOtpHint with !isProdEnv check'
+      'Both request-otp endpoints must guard devOtpHint with explicit test-only mode'
     );
     pass('devOtpHint is guarded against production environments in both auth and delivery endpoints');
   } catch (e) {

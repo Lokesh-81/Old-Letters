@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import cookieParser from 'cookie-parser';
-import jwt from 'jsonwebtoken';
+import { issueOtp, consumeOtp } from './src/lib/otp-challenge';
 import bcrypt from 'bcryptjs';
 import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
@@ -65,6 +65,8 @@ import {
 import { seedDatabase } from './scripts/seed';
 import { ADMIN_EMAILS, isAdminEmail, isUserAdminRole } from './src/lib/admin';
 import { getClientIp, validateMediaSignature, validateScreenshotUrl } from './src/lib/security';
+import { sessionKey, signUserSession, verifyUserSession, signRecipientSession, verifyRecipientSession, secureEqual, keyedDigest, otpDigest, otpMatches, allowedOrigin, deliveryArrived, requiredVerification, parseCanonicalDelivery, paymentPrice, testOnly, isProduction } from './src/lib/server-security';
+import { protectLetterFields, readLetterFields, protectDeliveryToken, readDeliveryToken, encryptionReady,encryptionWritesEnabled,protectValue,readValue } from './src/lib/private-data';
 
 dotenv.config();
 
@@ -74,10 +76,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.set('trust proxy', 1);
 const PORT = parseInt(process.env.PORT || '3000', 10);
-const isProd = process.env.NODE_ENV === 'production';
-const JWT_SECRET = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'old-letters-super-confidential-secret-key-1892';
-const CRON_SECRET = process.env.CRON_SECRET || 'old-letters-cron-secure-key-2026';
-
+const isProd = isProduction();
 const getProductionAppUrl = (): string => {
   if (process.env.APP_URL) {
     return process.env.APP_URL.replace(/\/+$/, '');
@@ -100,7 +99,7 @@ const APP_URL = getProductionAppUrl();
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), interest-cohort=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
@@ -108,14 +107,15 @@ app.use((req, res, next) => {
   // Restrictive Content Security Policy allowing required fonts, assets, and Google Auth
   const cspDirectives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://accounts.google.com",
+    "script-src 'self' https://accounts.google.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https: https://oldletters.vercel.app https://assets.watermelon.sh",
     "media-src 'self' blob: data:",
-    "connect-src 'self' https: wss: http://localhost:* ws://localhost:*",
+    isProd ? "connect-src 'self' https://accounts.google.com" : "connect-src 'self' ws://localhost:* http://localhost:* https://accounts.google.com",
     "frame-src 'self' https://accounts.google.com",
     "object-src 'none'",
+    "frame-ancestors 'self'",
     "base-uri 'self'",
     "form-action 'self' https://accounts.google.com",
   ].join('; ');
@@ -123,15 +123,8 @@ app.use((req, res, next) => {
 
   // CORS & Origin Validation: Never use Access-Control-Allow-Origin: * on authenticated APIs
   const origin = req.headers.origin;
-  const isAllowedOrigin =
-    !origin ||
-    origin === APP_URL ||
-    origin === 'https://oldletters.vercel.app' ||
-    origin === 'https://old-letters.vercel.app' ||
-    origin.startsWith('http://localhost:') ||
-    origin.startsWith('http://127.0.0.1:') ||
-    ((origin.startsWith('https://old-letters-') || origin.startsWith('https://oldletters-')) && origin.endsWith('.vercel.app')) ||
-    origin.includes('.run.app');
+  const isAllowedOrigin = allowedOrigin(origin, APP_URL);
+  res.vary('Origin');
 
   if (origin && isAllowedOrigin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -147,7 +140,7 @@ app.use((req, res, next) => {
 
   // CSRF Defense: Reject state-changing requests from disallowed third-party origins
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-    if (origin && !isAllowedOrigin) {
+    if ((origin && !isAllowedOrigin) || (!origin && req.headers['sec-fetch-site'] === 'cross-site')) {
       return res.status(403).json({ success: false, error: 'Forbidden: Untrusted request origin.' });
     }
   }
@@ -166,11 +159,12 @@ app.use((req, res, next) => {
     reqPathLower.startsWith('/payment')
   ) {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   }
 
   // Restore path rewritten by Vercel serverless functions
   const forwardedUri = (req.headers['x-forwarded-uri'] || req.headers['x-matched-path'] || req.headers['x-invoke-path']) as string | undefined;
-  if (forwardedUri && forwardedUri.startsWith('/api') && !req.url.startsWith('/api')) {
+  if (process.env.VERCEL && forwardedUri && forwardedUri.startsWith('/api') && !req.url.startsWith('/api')) {
     req.url = forwardedUri;
   } else if (!req.url.startsWith('/api') && (
     req.url.startsWith('/payments') ||
@@ -242,79 +236,43 @@ function getCookieSecurity(req: express.Request): boolean {
   return false;
 }
 
-// Unified session cookie setter ensuring standard flags
+// Session cookies carry a revocable server-side session identifier, not user roles.
 function setSessionCookie(res: express.Response, req: express.Request, token: string) {
-  const secure = getCookieSecurity(req);
-  res.cookie('oldletters_session', token, {
-    httpOnly: true,
-    secure,
-    sameSite: secure ? 'none' : 'lax',
-    maxAge: 30 * 24 * 3600 * 1000,
-    path: '/',
-  });
-
-  // Client-accessible presence indicator cookie
-  res.cookie('oldletters_logged_in', '1', {
-    httpOnly: false,
-    secure,
-    sameSite: secure ? 'none' : 'lax',
-    maxAge: 30 * 24 * 3600 * 1000,
-    path: '/',
-  });
+  res.cookie('oldletters_session', token, { httpOnly: true, secure: getCookieSecurity(req), sameSite: 'lax', maxAge: 7*24*3600*1000, path: '/' });
+  res.cookie('oldletters_logged_in', '1', { httpOnly: false, secure: getCookieSecurity(req), sameSite: 'lax', maxAge: 7*24*3600*1000, path: '/' });
 }
-
 function clearSessionCookie(res: express.Response, req: express.Request) {
-  const secure = getCookieSecurity(req);
-  res.clearCookie('oldletters_session', { path: '/', secure, sameSite: secure ? 'none' : 'lax' });
-  res.clearCookie('oldletters_logged_in', { path: '/', secure, sameSite: secure ? 'none' : 'lax' });
+  const secure=getCookieSecurity(req);
+  for(const name of ['oldletters_session','oldletters_logged_in']) {
+    res.clearCookie(name,{path:'/',secure,sameSite:'lax'});
+    res.clearCookie(name,{path:'/',secure,sameSite:'none'});
+  }
 }
-
-// Token Extraction & Session Authentication Middleware
-const authenticateToken: express.RequestHandler = (req, res, next) => {
-  let token =
-    req.cookies?.oldletters_session ||
-    req.cookies?.['oldletters_session'] ||
-    req.cookies?.token ||
-    req.cookies?.session;
-
-  // Fallback to manual parsing if cookieParser didn't catch the cookie header
-  if (!token && req.headers.cookie) {
-    const match = req.headers.cookie.match(/(?:^|;\s*)(?:oldletters_session|token|session)=([^;]+)/);
-    if (match) {
-      token = decodeURIComponent(match[1].trim());
-    }
-  }
-
-  // Fallback to Bearer token header
-  if (!token && req.headers.authorization) {
-    token = req.headers.authorization.replace(/^Bearer\s+/i, '').trim();
-  }
-
-  // Fallback to query param token (essential for <audio src="..."> / <video src="..."> preview elements)
-  if (!token && req.query && typeof req.query.token === 'string') {
-    token = (req.query.token as string).trim();
-  }
-
-  if (token && typeof token === 'string') {
-    token = token.trim();
-    if (token.startsWith('"') && token.endsWith('"')) {
-      token = token.slice(1, -1);
-    }
-  }
-
-  if (!token) {
-    return next();
-  }
-
+type AuthRequest = express.Request & { sessionId?:string; sessionMethod?:string; sessionCreatedAt?:Date };
+async function issueSession(req:express.Request,res:express.Response,user:SessionUser,method:'password'|'google'|'otp'|'test') {
+  const sid=crypto.randomBytes(32).toString('hex');
+  const token=signUserSession(user,method,sid);
+  const db=await getDb();
+  const now=new Date();
+  await db.collection('userSessions').insertOne({ sid, userId:user.id, method, createdAt:now, expiresAt:new Date(now.getTime()+7*86400000), revoked:false,
+    device:(req.headers['user-agent']||'Unknown').slice(0,200) });
+  setSessionCookie(res,req,token);
+  return token;
+}
+const authenticateToken: express.RequestHandler = async (req:AuthRequest,res,next) => {
+  const bearer = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+  const token=req.cookies?.oldletters_session || bearer;
+  if(!token || typeof token!=='string' || token.length>8192) return next();
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    // Strictly isolate sender user sessions from recipient tokens
-    if (decoded && decoded.id && (!decoded.scope || decoded.scope === 'user_auth' || decoded.scope === 'user_session')) {
-      req.user = decoded;
-    }
-  } catch {
-    // Invalid token, leave req.user undefined
-  }
+    const decoded=verifyUserSession(token);
+    const db=await getDb();
+    const record=await db.collection('userSessions').findOne({sid:decoded.sid,userId:decoded.id,revoked:{$ne:true},expiresAt:{$gt:new Date()}});
+    if(!record)return next();
+    const user=await db.collection('users').findOne({_id:ObjectId.isValid(decoded.id)?new ObjectId(decoded.id):decoded.id});
+    if(!user || ['SUSPENDED','DELETED'].includes(user.status) || user.email!==decoded.email) return next();
+    req.user={id:user._id.toString(),email:user.email,fullName:user.fullName,avatarUrl:user.avatarUrl,role:user.role||'USER',authProvider:user.authProvider,emailVerified:user.emailVerified===true};
+    req.sessionId=record.sid;req.sessionMethod=record.method;req.sessionCreatedAt=record.createdAt;
+  } catch { /* fail closed; never restore identity from a token alone */ }
   next();
 };
 
@@ -333,50 +291,18 @@ const requireAuth: express.RequestHandler = (req, res, next) => {
 };
 
 // Admin Verification Helper (Strict Server-Side Only)
-async function verifyAdminServerSide(req: express.Request): Promise<boolean> {
-  // Must have an authenticated user with verified identity
-  if (!req.user || !req.user.id || !req.user.email) {
-    return false;
-  }
-
-  const cleanEmail = req.user.email.trim().toLowerCase();
-
-  // 1. Check if email is in the admin allowlist (e.g. poosala15@gmail.com, oldletters.mailroom@gmail.com)
-  if (isAdminEmail(cleanEmail)) {
-    return true;
-  }
-
-  // 2. Check if user's JWT session role is ADMIN
-  if (isUserAdminRole(req.user.role)) {
-    return true;
-  }
-
-  // 3. Check MongoDB user record for persistent admin role
+async function verifyAdminServerSide(req: AuthRequest): Promise<boolean> {
+  // A fresh provider-verified email or email OTP is mandatory for privileged access;
+  // never permit self-registered, unverified or stale JWT role claims.
+  if (!req.user?.id || !req.user.emailVerified || !['google','otp','test'].includes(req.sessionMethod || '')) return false;
+  if(req.sessionMethod==='test'&&!testOnly())return false;
   try {
-    const db = await getDb();
-    const usersColl = db.collection('users');
-    let userDoc = null;
-    if (ObjectId.isValid(req.user.id)) {
-      userDoc = await usersColl.findOne({ _id: new ObjectId(req.user.id) });
-    }
-    if (!userDoc) {
-      userDoc = await usersColl.findOne({ email: cleanEmail });
-    }
-    if (userDoc && isUserAdminRole(userDoc.role)) {
-      return true;
-    }
-
-    // 4. Check adminUsers collection
-    const adminColl = db.collection('adminUsers');
-    const adminRec = await adminColl.findOne({ email: cleanEmail });
-    if (adminRec) {
-      return true;
-    }
-  } catch (err) {
-    console.warn('[OLD-LETTERS Admin verification warning]', err);
-  }
-
-  return false;
+    const db=await getDb();
+    const user=await db.collection('users').findOne({_id:(ObjectId.isValid(req.user.id)?new ObjectId(req.user.id):req.user.id) as any});
+    if(!user || user.emailVerified!==true || ['SUSPENDED','DELETED'].includes(user.status))return false;
+    const registry=await db.collection('adminUsers').findOne({email:user.email,role:'ADMIN',revoked:{$ne:true}});
+    return (isAdminEmail(user.email) || !!registry) && isUserAdminRole(user.role);
+  } catch {return false;}
 }
 
 // Require Admin Middleware
@@ -479,8 +405,8 @@ function ensureGoogleStrategy(): boolean {
         async (req: any, accessToken: string, refreshToken: string, profile: any, done: any) => {
           try {
             const email = profile.emails?.[0]?.value?.toLowerCase();
-            if (!email) {
-              return done(new Error('No email found in Google profile'), undefined);
+            if (!email || !(profile._json?.email_verified === true || profile._json?.verified_email === true || profile.emails?.[0]?.verified === true)) {
+              return done(new Error('Verified Google email required'), undefined);
             }
 
             // Extract explicit pre-authentication consent from session cookie or OAuth state
@@ -492,13 +418,6 @@ function ensureGoogleStrategy(): boolean {
                   : req.cookies.oldletters_oauth_consent;
               } catch {}
             }
-            if (!consentData && req.query?.state) {
-              try {
-                const rawState = Buffer.from(String(req.query.state), 'base64').toString('utf8');
-                consentData = JSON.parse(rawState);
-              } catch {}
-            }
-
             const hasExplicitConsent = Boolean(
               consentData &&
               consentData.termsAccepted === true &&
@@ -512,6 +431,7 @@ function ensureGoogleStrategy(): boolean {
             // 1. Check if user already exists by googleId
             let user = await usersColl.findOne({ googleId: profile.id });
             if (user) {
+              if (['SUSPENDED','DELETED'].includes(user.status)) return done(new Error('Account unavailable'));
               const consentValid = hasExplicitConsent || (user.termsAccepted && user.privacyAccepted && user.termsVersion === CURRENT_TERMS_VERSION);
               if (!consentValid) {
                 return done(new Error('CONSENT_REQUIRED'), undefined);
@@ -526,7 +446,10 @@ function ensureGoogleStrategy(): boolean {
                 updateFields.privacyVersion = consentData.privacyVersion || CURRENT_PRIVACY_VERSION;
                 updateFields.legalConsentAt = user.legalConsentAt || now;
               }
-              await usersColl.updateOne({ _id: user._id }, { $set: updateFields });
+              if(user.emailVerified!==true && user.passwordHash){
+                await usersColl.updateOne({_id:user._id},{$set:{...updateFields,emailVerified:true,authProvider:'GOOGLE'},$unset:{passwordHash:''}});
+                await db.collection('userSessions').updateMany({userId:user._id.toString()},{$set:{revoked:true,revokedAt:now}});
+              } else await usersColl.updateOne({ _id: user._id }, { $set: updateFields });
               return done(null, {
                 id: user._id.toString(),
                 email: user.email,
@@ -541,6 +464,7 @@ function ensureGoogleStrategy(): boolean {
             // 2. Check if user exists by email -> Intelligently Link Google ID!
             user = await usersColl.findOne({ email });
             if (user) {
+              if (['SUSPENDED','DELETED'].includes(user.status)) return done(new Error('Account unavailable'));
               const consentValid = hasExplicitConsent || (user.termsAccepted && user.privacyAccepted && user.termsVersion === CURRENT_TERMS_VERSION);
               if (!consentValid) {
                 return done(new Error('CONSENT_REQUIRED'), undefined);
@@ -563,7 +487,10 @@ function ensureGoogleStrategy(): boolean {
                 updateFields.privacyVersion = consentData.privacyVersion || CURRENT_PRIVACY_VERSION;
                 updateFields.legalConsentAt = user.legalConsentAt || now;
               }
-              await usersColl.updateOne({ _id: user._id }, { $set: updateFields });
+              if(user.emailVerified!==true && user.passwordHash){
+                await usersColl.updateOne({_id:user._id},{$set:{...updateFields,emailVerified:true,authProvider:'GOOGLE'},$unset:{passwordHash:''}});
+                await db.collection('userSessions').updateMany({userId:user._id.toString()},{$set:{revoked:true,revokedAt:now}});
+              } else await usersColl.updateOne({ _id: user._id }, { $set: updateFields });
               return done(null, {
                 id: user._id.toString(),
                 email: user.email,
@@ -650,6 +577,7 @@ app.get('/api/health', async (req, res) => {
     emailConfigured: isEmailConfigured(),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     database: 'MongoDB Atlas Protocol',
+    security: { encryptionConfigured: (()=>{try{return encryptionReady()}catch{return false}})(), encryptionWritesEnabled: (()=>{try{return encryptionWritesEnabled()}catch{return false}})(), sessionConfigured: (()=>{try{sessionKey();return true}catch{return false}})() },
   });
 });
 
@@ -722,7 +650,7 @@ app.post(['/api/newsletter/subscribe', '/api/subscribe'], async (req, res) => {
   }
 
   const normalizedEmail = parseResult.data.email.toLowerCase().trim();
-  const ipHash = crypto.createHash('sha256').update(ip + (process.env.SESSION_SECRET || 'salt')).digest('hex');
+  const ipHash = keyedDigest('newsletter-ip',ip);
 
   try {
     const existing = await findSubscriberDoc(normalizedEmail);
@@ -962,43 +890,8 @@ app.get(['/api/auth/me', '/api/me', '/auth/me'], async (req: AuthenticatedReques
       }
     }
 
-    if (!userDoc && req.user.email) {
-      try {
-        userDoc = await usersColl.findOne({ email: req.user.email.toLowerCase() });
-      } catch {}
-    }
-
-    // If not found in DB but JWT is cryptographically verified, restore user doc
-    if (!userDoc && req.user.email) {
-      try {
-        const now = new Date();
-        const restoredUser: UserDoc = {
-          _id: req.user.id && ObjectId.isValid(req.user.id) ? new ObjectId(req.user.id) : new ObjectId(),
-          email: req.user.email.toLowerCase(),
-          fullName: req.user.fullName || req.user.email.split('@')[0] || 'Correspondent',
-          avatarUrl: req.user.avatarUrl,
-          role: req.user.role || (isAdminEmail(req.user.email) ? 'ADMIN' : 'USER'),
-          authProvider: req.user.authProvider || 'GOOGLE',
-          emailVerified: req.user.emailVerified ?? true,
-          termsAccepted: true,
-          privacyAccepted: true,
-          termsVersion: CURRENT_TERMS_VERSION,
-          privacyVersion: CURRENT_PRIVACY_VERSION,
-          legalConsentAt: now,
-          createdAt: now,
-          updatedAt: now,
-          lastLoginAt: now,
-        };
-        await usersColl.insertOne(restoredUser);
-        userDoc = restoredUser;
-      } catch {}
-    }
-
-    if (userDoc && isAdminEmail(userDoc.email) && userDoc.role !== 'ADMIN') {
-      try {
-        await usersColl.updateOne({ _id: userDoc._id }, { $set: { role: 'ADMIN' } });
-        userDoc.role = 'ADMIN';
-      } catch {}
+    if (!userDoc || ['SUSPENDED','DELETED'].includes(userDoc.status)) {
+      return res.status(401).json({authenticated:false,user:null});
     }
 
     if (lettersColl) {
@@ -1012,9 +905,7 @@ app.get(['/api/auth/me', '/api/me', '/auth/me'], async (req: AuthenticatedReques
         });
       } catch {}
     }
-  } catch (err) {
-    console.warn('[OLD-LETTERS auth/me notice]:', err);
-  }
+  } catch { return res.status(503).json({authenticated:false,user:null}); }
 
   const effectiveRole = (userDoc?.role === 'ADMIN' || isAdminEmail(userDoc?.email || req.user.email))
     ? 'ADMIN'
@@ -1065,8 +956,8 @@ app.post(['/api/auth/register', '/api/auth/signup', '/auth/register', '/auth/sig
     if (!email || !email.includes('@')) {
       return res.status(400).json({ success: false, error: 'A valid email address is required.' });
     }
-    if (!password || password.length < 6) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 6 characters.' });
+    if (!password || password.length < 10 || Buffer.byteLength(password)>72) {
+      return res.status(400).json({ success: false, error: 'Use 10 or more characters, up to 72 UTF-8 bytes.' });
     }
 
     const clientIp = getClientIp(req);
@@ -1083,51 +974,14 @@ app.post(['/api/auth/register', '/api/auth/signup', '/auth/register', '/auth/sig
     const usersColl = db.collection('users');
 
     const existing = await usersColl.findOne({ email });
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(password, 12);
     const now = new Date();
 
-    if (existing) {
-      // If user previously signed up via Google with no local password, link and set password!
-      if (existing.authProvider === 'GOOGLE' && !existing.passwordHash) {
-        await usersColl.updateOne(
-          { _id: existing._id },
-          {
-            $set: {
-              passwordHash,
-              authProvider: 'BOTH',
-              fullName: existing.fullName || fullName,
-              termsAccepted: true,
-              privacyAccepted: true,
-              termsVersion: req.body.termsVersion || CURRENT_TERMS_VERSION,
-              privacyVersion: req.body.privacyVersion || CURRENT_PRIVACY_VERSION,
-              legalConsentAt: existing.legalConsentAt || now,
-              updatedAt: now,
-              lastLoginAt: now,
-            },
-          }
-        );
-        const userPayload = {
-          id: existing._id.toString(),
-          email: existing.email,
-          fullName: existing.fullName || fullName,
-          role: isAdminEmail(existing.email) ? 'ADMIN' : (existing.role || 'USER'),
-          authProvider: 'BOTH' as const,
-          emailVerified: true,
-          termsAccepted: true,
-          privacyAccepted: true,
-          termsVersion: req.body.termsVersion || CURRENT_TERMS_VERSION,
-          privacyVersion: req.body.privacyVersion || CURRENT_PRIVACY_VERSION,
-        };
-        const sessionToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '30d' });
-        setSessionCookie(res, req, sessionToken);
-        return res.json({ success: true, token: sessionToken, user: userPayload });
-      }
-
-      return res.status(400).json({ success: false, error: 'An account with this email already exists.' });
-    }
+    if (existing) return res.status(400).json({success:false,error:'An account with this email already exists. Sign in using your existing method.'});
+    if (isAdminEmail(email)) return res.status(403).json({success:false,error:'Please use verified email access or Google sign-in.'});
 
     const newUserId = new ObjectId();
-    const newUserRole = isAdminEmail(email) ? 'ADMIN' : 'USER';
+    const newUserRole = 'USER';
     const newUser: UserDoc = {
       _id: newUserId,
       fullName,
@@ -1161,11 +1015,10 @@ app.post(['/api/auth/register', '/api/auth/signup', '/auth/register', '/auth/sig
       privacyVersion: newUser.privacyVersion,
     };
 
-    const sessionToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '30d' });
-    setSessionCookie(res, req, sessionToken);
-    res.json({ success: true, token: sessionToken, user: userPayload });
+    const sessionToken = await issueSession(req,res,userPayload,'password');
+    res.json({ success: true, token: testOnly()?sessionToken:undefined, user: userPayload });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1193,16 +1046,18 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     const usersColl = db.collection('users');
 
     const user = await usersColl.findOne({ email });
-    if (!user || !user.passwordHash) {
+    if (!user || !user.passwordHash || ['SUSPENDED','DELETED'].includes(user.status)) {
       // Generic invalid credentials message to prevent user enumeration
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
 
+    if (isProd && ['sender@oldletters.in','recipient@example.com'].includes(email) && password==='letters1892')return res.status(401).json({success:false,error:'Use verified sign-in for this account.'});
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) {
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
 
+    if (isAdminEmail(email) || user.role === 'ADMIN') return res.status(403).json({success:false,error:'For administrator access, sign in using the verified email code or Google.'});
     const now = new Date();
     let userRole = user.role || 'USER';
     if (isAdminEmail(email)) {
@@ -1228,11 +1083,10 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       privacyVersion: user.privacyVersion,
     };
 
-    const sessionToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '30d' });
-    setSessionCookie(res, req, sessionToken);
-    res.json({ success: true, token: sessionToken, user: userPayload });
+    const sessionToken = await issueSession(req,res,userPayload,'password');
+    res.json({ success: true, token: testOnly()?sessionToken:undefined, user: userPayload });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1267,6 +1121,7 @@ app.get(['/api/auth/google', '/auth/google'], (req, res, next) => {
     termsVersion: (req.query.termsVersion as string) || CURRENT_TERMS_VERSION,
     privacyVersion: (req.query.privacyVersion as string) || CURRENT_PRIVACY_VERSION,
     timestamp: Date.now(),
+    nonce: crypto.randomBytes(32).toString('hex'),
   };
 
   res.cookie('oldletters_oauth_consent', JSON.stringify(consentPayload), {
@@ -1276,7 +1131,7 @@ app.get(['/api/auth/google', '/auth/google'], (req, res, next) => {
     maxAge: 15 * 60 * 1000,
   });
 
-  const state = Buffer.from(JSON.stringify(consentPayload)).toString('base64');
+  const state = consentPayload.nonce;
   passport.authenticate('google', {
     scope: ['profile', 'email'],
     session: false,
@@ -1297,7 +1152,12 @@ app.get(['/api/auth/google/callback', '/auth/google/callback'], (req, res, next)
     });
   }
 
-  passport.authenticate('google', { session: false }, (err: any, user: any) => {
+  let consent:any;
+  try { consent=JSON.parse(req.cookies?.oldletters_oauth_consent || '{}'); } catch {}
+  if (!consent?.nonce || typeof req.query.state!=='string' || !secureEqual(consent.nonce,req.query.state) || Date.now()-Number(consent.timestamp)>900000) {
+    res.clearCookie('oldletters_oauth_consent'); return res.redirect('/?auth=error');
+  }
+  passport.authenticate('google', { session: false }, async (err: any, user: any) => {
     res.clearCookie('oldletters_oauth_consent');
 
     if (err || !user) {
@@ -1320,27 +1180,10 @@ app.get(['/api/auth/google/callback', '/auth/google/callback'], (req, res, next)
       });
     }
 
-    const token = jwt.sign(user, JWT_SECRET, { expiresIn: '30d' });
-    // Set standard production-safe HTTP-only session cookie
-    setSessionCookie(res, req, token);
-
-    // Provide safe user payload in the redirect URL for immediate, synchronous frontend state hydration
-    const safeUser = {
-      id: user.id || user._id?.toString(),
-      email: user.email,
-      fullName: user.fullName,
-      avatarUrl: user.avatarUrl,
-      role: user.role || 'USER',
-      authProvider: user.authProvider || 'GOOGLE',
-      emailVerified: true,
-      termsAccepted: user.termsAccepted ?? true,
-      privacyAccepted: user.privacyAccepted ?? true,
-      termsVersion: user.termsVersion || CURRENT_TERMS_VERSION,
-      privacyVersion: user.privacyVersion || CURRENT_PRIVACY_VERSION,
-    };
-    const userParam = encodeURIComponent(JSON.stringify(safeUser));
-
-    res.redirect(`/?auth=google_success&token=${encodeURIComponent(token)}&u=${userParam}`);
+    try {
+      await issueSession(req,res,user,'google');
+      res.redirect('/?auth=google_success');
+    } catch {res.redirect('/?auth=error');}
   })(req, res, next);
 });
 
@@ -1374,12 +1217,13 @@ app.post(['/api/auth/consent', '/auth/consent'], async (req, res) => {
     );
     res.json({ success: true, message: 'Legal consent updated successfully.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
 // Google Sign-In Testing / Direct Verification Endpoint
 app.post('/api/auth/google/test-login', async (req, res) => {
+  if (!testOnly()) return res.status(404).json({success:false,error:'Not found.'});
   try {
     const {
       email,
@@ -1473,19 +1317,35 @@ app.post('/api/auth/google/test-login', async (req, res) => {
       privacyVersion: user!.privacyVersion || CURRENT_PRIVACY_VERSION,
     };
 
-    const sessionToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '30d' });
-    setSessionCookie(res, req, sessionToken);
+    const sessionToken = await issueSession(req,res,userPayload,'test');
 
     res.json({ success: true, user: userPayload, token: sessionToken });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
 // Logout
-app.post(['/api/auth/logout', '/auth/logout'], (req, res) => {
-  clearSessionCookie(res, req);
-  res.json({ success: true, message: 'Logged out successfully.' });
+app.post(['/api/auth/logout', '/auth/logout'], async (req:AuthRequest, res) => {
+  try {
+    if(req.sessionId)await (await getDb()).collection('userSessions').updateOne({sid:req.sessionId},{$set:{revoked:true,revokedAt:new Date()}});
+    clearSessionCookie(res,req);
+    res.json({success:true,message:'Logged out successfully.'});
+  }catch{res.status(503).json({success:false,error:'Could not revoke session. Please retry.'});}
+});
+app.get('/api/auth/sessions',requireAuth,async(req:AuthRequest,res)=>{
+  try{
+    const rows=await (await getDb()).collection('userSessions').find({userId:req.user!.id,revoked:{$ne:true},expiresAt:{$gt:new Date()}}).toArray();
+    res.json({success:true,sessions:rows.map(r=>({id:r.sid,device:r.device,createdAt:r.createdAt,expiresAt:r.expiresAt,current:r.sid===req.sessionId}))});
+  }catch{res.status(503).json({success:false,error:'Sessions unavailable.'});}
+});
+app.delete('/api/auth/sessions/:id',requireAuth,async(req:AuthRequest,res)=>{
+  try{
+    const id=req.params.id;const filter=id==='all'?{userId:req.user!.id}:{userId:req.user!.id,sid:id};
+    await (await getDb()).collection('userSessions').updateMany(filter,{$set:{revoked:true,revokedAt:new Date()}});
+    if(id==='all'||id===req.sessionId)clearSessionCookie(res,req);
+    res.json({success:true});
+  }catch{res.status(503).json({success:false,error:'Could not revoke sessions.'});}
 });
 
 // ====================================================================
@@ -1509,16 +1369,16 @@ app.get(['/api/user/bureau-summary', '/api/bureau/summary'], requireAuth, async 
       $or: [
         { senderId: userId },
         ...(ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : []),
-        { senderEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ senderEmail: userEmail, senderId: {$exists:false} }] : []),
       ],
     });
 
     // 2. Received Letters Count (letters addressed to this user's email)
-    const recipientRecords = await recipientsColl.find({ email: userEmail }).toArray();
+    const recipientRecords = req.user!.emailVerified ? await recipientsColl.find({ email: userEmail }).toArray() : [];
     const recipientLetterIds = recipientRecords.map((r: any) => r.letterId);
     const receivedCount = await lettersColl.countDocuments({
       $or: [
-        { recipientEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ recipientEmail: userEmail }] : [{_id:{$exists:false}}]),
         ...(recipientLetterIds.length > 0
           ? [{ _id: { $in: recipientLetterIds.map((id: any) => (typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id)) } }]
           : []),
@@ -1531,7 +1391,7 @@ app.get(['/api/user/bureau-summary', '/api/bureau/summary'], requireAuth, async 
       $or: [
         { senderId: userId },
         ...(ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : []),
-        { senderEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ senderEmail: userEmail, senderId: {$exists:false} }] : []),
       ],
       status: { $in: ['SCHEDULED', 'IN_TRANSIT'] },
       deliveryDate: { $gt: now },
@@ -1539,7 +1399,7 @@ app.get(['/api/user/bureau-summary', '/api/bureau/summary'], requireAuth, async 
 
     const receivedInTransit = await lettersColl.countDocuments({
       $or: [
-        { recipientEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ recipientEmail: userEmail }] : [{_id:{$exists:false}}]),
         ...(recipientLetterIds.length > 0
           ? [{ _id: { $in: recipientLetterIds.map((id: any) => (typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id)) } }]
           : []),
@@ -1553,14 +1413,14 @@ app.get(['/api/user/bureau-summary', '/api/bureau/summary'], requireAuth, async 
       $or: [
         { senderId: userId },
         ...(ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : []),
-        { senderEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ senderEmail: userEmail, senderId: {$exists:false} }] : []),
       ],
       status: { $in: ['DELIVERED', 'OPENED'] },
     });
 
     const receivedDelivered = await lettersColl.countDocuments({
       $or: [
-        { recipientEmail: userEmail },
+        ...(req.user!.emailVerified ? [{ recipientEmail: userEmail }] : [{_id:{$exists:false}}]),
         ...(recipientLetterIds.length > 0
           ? [{ _id: { $in: recipientLetterIds.map((id: any) => (typeof id === 'string' && ObjectId.isValid(id) ? new ObjectId(id) : id)) } }]
           : []),
@@ -1628,7 +1488,7 @@ app.get(['/api/user/bureau-summary', '/api/bureau/summary'], requireAuth, async 
     });
   } catch (err: any) {
     console.error('Error fetching bureau summary:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1671,8 +1531,7 @@ app.put(['/api/user/profile', '/api/profile'], requireAuth, async (req: Authenti
       role: req.user!.role,
       authProvider: req.user!.authProvider,
     };
-    const sessionToken = jwt.sign(updatedUserPayload, JWT_SECRET, { expiresIn: '30d' });
-    setSessionCookie(res, req, sessionToken);
+    const sessionToken = undefined;
 
     res.json({
       success: true,
@@ -1686,7 +1545,7 @@ app.put(['/api/user/profile', '/api/profile'], requireAuth, async (req: Authenti
       },
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1728,7 +1587,7 @@ app.put(['/api/user/preferences', '/api/preferences'], requireAuth, async (req: 
       preferences: validPrefs,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1767,7 +1626,8 @@ app.put(['/api/user/password', '/api/password'], requireAuth, async (req: Authen
       }
     }
 
-    const newHash = await bcrypt.hash(newPassword, 10);
+    if (newPassword.length < 10 || Buffer.byteLength(newPassword)>72) return res.status(400).json({success:false,error:'Use 10 or more characters, up to 72 UTF-8 bytes.'});
+    const newHash = await bcrypt.hash(newPassword, 12);
     await usersColl.updateOne(
       { _id: user._id },
       {
@@ -1779,9 +1639,11 @@ app.put(['/api/user/password', '/api/password'], requireAuth, async (req: Authen
       }
     );
 
+    await db.collection('userSessions').updateMany({userId:req.user!.id},{$set:{revoked:true,revokedAt:new Date()}});
+    clearSessionCookie(res,req);
     res.json({ success: true, message: 'Password updated successfully.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1893,7 +1755,7 @@ app.get(['/api/user/export-data', '/api/export-data'], requireAuth, async (req: 
     res.setHeader('Content-Disposition', `attachment; filename="old-letters-bureau-${userId.slice(-6)}.json"`);
     res.send(JSON.stringify(exportPayload, null, 2));
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1928,13 +1790,14 @@ app.delete(['/api/user/account', '/api/account'], requireAuth, async (req: Authe
       },
     });
 
+    await db.collection('userSessions').updateMany({userId:req.user!.id},{$set:{revoked:true,revokedAt:new Date()}});
     clearSessionCookie(res, req);
     res.json({
       success: true,
       message: 'Your Bureau account and correspondent records have been closed.',
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -1958,26 +1821,11 @@ app.post('/api/auth/request-otp', async (req, res) => {
     }
 
     const db = await getDb();
-    const otpColl = db.collection('otpCodes');
-
-    await otpColl.updateOne({ email, used: false }, { $set: { used: true } });
-
-    const otpCode = crypto.randomInt(100000, 999999).toString();
-    const otpHash = hashSha256(otpCode);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await otpColl.insertOne({
-      _id: new ObjectId(),
-      email,
-      otpHash,
-      attempts: 0,
-      expiresAt,
-      used: false,
-      createdAt: new Date(),
-    });
+    if(!isEmailConfigured()&&!testOnly())return res.status(503).json({success:false,error:'Email verification temporarily unavailable.'});
+    const otpCode=await issueOtp(db,'auth',email,email,new Date(Date.now()+10*60000));
 
     if (isEmailConfigured()) {
-      await sendMail({
+      const mailed=await sendMail({
         to: email,
         subject: 'Your OLD-LETTERS Bureau Access Code',
         html: `
@@ -1997,16 +1845,17 @@ app.post('/api/auth/request-otp', async (req, res) => {
           </div>
         `,
       });
+      if(!mailed.success)return res.status(503).json({success:false,error:'Email dispatch failed. Please try again.'});
     }
 
     const isProdEnv = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     res.json({
       success: true,
       message: 'Access code sent to email.',
-      devOtpHint: (!isEmailConfigured() && !isProdEnv) ? otpCode : undefined,
+      devOtpHint: (!isEmailConfigured() && testOnly()) ? otpCode : undefined,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2025,28 +1874,10 @@ app.post('/api/auth/verify-otp', async (req, res) => {
     const otpColl = db.collection('otpCodes');
     const usersColl = db.collection('users');
 
-    const activeOtp = await otpColl.findOne({
-      email,
-      used: false,
-      expiresAt: { $gte: new Date() },
-    });
-
-    if (!activeOtp) {
-      return res.status(400).json({ success: false, error: 'Invalid or expired verification code.' });
-    }
-
-    if (activeOtp.attempts >= 5) {
-      await otpColl.updateOne({ _id: activeOtp._id }, { $set: { used: true } });
-      return res.status(429).json({ success: false, error: 'Maximum verification attempts exceeded.' });
-    }
-
-    const inputHash = hashSha256(otp);
-    if (inputHash !== activeOtp.otpHash) {
-      await otpColl.updateOne({ _id: activeOtp._id }, { $inc: { attempts: 1 } });
-      return res.status(401).json({ success: false, error: 'Incorrect verification code.' });
-    }
-
-    await otpColl.updateOne({ _id: activeOtp._id }, { $set: { used: true } });
+    if(!await checkDistributedRateLimit(req,res,'auth-verify-ip:'+getClientIp(req),20,15*60000) ||
+       !await checkDistributedRateLimit(req,res,'auth-verify-email:'+email,10,15*60000))return res.status(429).json({success:false,error:'Too many verification attempts.'});
+    // A delivery OTP must never work as an account login code.
+    if(!await consumeOtp(db,'auth',email,otp,{email,letterId:{$exists:false}}))return res.status(401).json({success:false,error:'Incorrect, expired or already used verification code.'});
 
     let user = await usersColl.findOne({ email });
     const now = new Date();
@@ -2066,9 +1897,11 @@ app.post('/api/auth/verify-otp', async (req, res) => {
         lastLoginAt: now,
       });
       user = await usersColl.findOne({ _id: newUserId });
-    } else if (isAdminEmail(email) && user.role !== 'ADMIN') {
-      await usersColl.updateOne({ _id: user._id }, { $set: { role: 'ADMIN' } });
-      user.role = 'ADMIN';
+    } else {
+      if(['SUSPENDED','DELETED'].includes(user.status))return res.status(403).json({success:false,error:'Account unavailable.'});
+      const role=isAdminEmail(email)?'ADMIN':user.role||'USER';
+      await usersColl.updateOne({_id:user._id},{$set:{role,emailVerified:true,lastLoginAt:now,updatedAt:now}});
+      user.role=role;user.emailVerified=true;
     }
 
     const userPayload = {
@@ -2080,16 +1913,15 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       emailVerified: true,
     };
 
-    const sessionToken = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '30d' });
-    setSessionCookie(res, req, sessionToken);
+    const sessionToken = await issueSession(req,res,userPayload,'otp');
 
     res.json({
       success: true,
-      token: sessionToken,
+      token: testOnly()?sessionToken:undefined,
       user: userPayload,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2103,7 +1935,7 @@ app.get('/api/templates', async (req, res) => {
     const templates = await (await templatesColl.find({ isActive: true })).sort({ sortOrder: 1 }).toArray();
     res.json({ success: true, templates });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2113,6 +1945,7 @@ app.get('/api/templates', async (req, res) => {
 
 // Helper for mapping letter documents for API responses
 async function mapLetterDocToResponse(ltr: any, db: any, reqUser?: SessionUser) {
+  ltr=readLetterFields(ltr);
   const recipientsColl = db.collection('letterRecipients');
   const recipient = await recipientsColl.findOne({
     $or: [{ letterId: ltr._id }, { letterId: ltr._id.toString() }],
@@ -2143,9 +1976,7 @@ async function mapLetterDocToResponse(ltr: any, db: any, reqUser?: SessionUser) 
       ],
     });
     if (tokenDoc?.rawToken) {
-      deliveryToken = tokenDoc.rawToken;
-    } else if (tokenDoc?.tokenHash) {
-      deliveryToken = tokenDoc.tokenHash;
+      deliveryToken = readDeliveryToken(tokenDoc);
     } else {
       deliveryToken = ltr.trackingCode || ltr._id.toString();
     }
@@ -2263,7 +2094,7 @@ app.get(['/api/letters', '/api/archive', '/api/letters/sent'], requireAuth, asyn
       $or: [
         { senderId },
         ...(ObjectId.isValid(senderId) ? [{ senderId: new ObjectId(senderId) }] : []),
-        { senderEmail },
+        ...(req.user!.emailVerified ? [{senderEmail,senderId:{$exists:false}}] : []),
       ],
     };
 
@@ -2274,8 +2105,8 @@ app.get(['/api/letters', '/api/archive', '/api/letters/sent'], requireAuth, asyn
 
     res.json({ success: true, letters: mapped });
   } catch (err: any) {
-    console.error('Error fetching letters:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Error fetching letters:', err?.name || 'Error');
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2287,6 +2118,7 @@ app.get(['/api/letters/received', '/api/letters-received'], requireAuth, async (
     const recipientsColl = db.collection('letterRecipients');
     const tokensColl = db.collection('deliveryTokens');
     const userEmail = (req.user!.email || '').toLowerCase();
+    if(!req.user!.emailVerified)return res.json({success:true,letters:[]});
 
     // Query letters addressed to user email
     const recipientDocs = await recipientsColl.find({ email: userEmail }).toArray();
@@ -2301,12 +2133,12 @@ app.get(['/api/letters/received', '/api/letters-received'], requireAuth, async (
       ],
     };
 
-    const rawLetters = await (await lettersColl.find(query)).sort({ createdAt: -1 }).toArray();
+    const rawLetters = (await (await lettersColl.find(query)).sort({ createdAt: -1 }).toArray()).filter(l=>!['DRAFT','CANCELLED','RECALLED'].includes(l.status));
     const now = new Date();
 
     const receivedLetters = await Promise.all(
       rawLetters.map(async (ltr: any) => {
-        const isDelivered = ltr.status === 'DELIVERED' || ltr.status === 'OPENED' || (ltr.deliveryDate && new Date(ltr.deliveryDate) <= now);
+        const isDelivered = deliveryArrived(ltr,resolveDeliveryDate(ltr).ms,now.getTime());
 
         let deliveryToken: string | undefined = undefined;
         try {
@@ -2318,9 +2150,7 @@ app.get(['/api/letters/received', '/api/letters-received'], requireAuth, async (
             ],
           });
           if (tokenDoc?.rawToken) {
-            deliveryToken = tokenDoc.rawToken;
-          } else if (tokenDoc?.tokenHash) {
-            deliveryToken = tokenDoc.tokenHash;
+            deliveryToken = readDeliveryToken(tokenDoc);
           } else {
             deliveryToken = ltr.trackingCode || ltr._id.toString();
           }
@@ -2365,7 +2195,7 @@ app.get(['/api/letters/received', '/api/letters-received'], requireAuth, async (
     res.json({ success: true, letters: receivedLetters });
   } catch (err: any) {
     console.error('Error fetching received letters:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2394,8 +2224,11 @@ app.post(['/api/letters/draft', '/api/letters/save-draft'], requireAuth, async (
       attachments = [],
     } = req.body;
 
+    if (![type,templateId,recipientName,recipientEmail,greeting,content,signoff,postmarkCity].every(v=>typeof v==='string') ||
+        content.length>100000 || recipientEmail.length>320 || !Array.isArray(attachments) || JSON.stringify(attachments).length>1000000 ||
+        !['otp','passphrase','open'].includes(verificationMethod)) return res.status(400).json({success:false,error:'Invalid draft fields.'});
     const now = new Date();
-    const deliveryDate = scheduledDeliveryAt ? new Date(scheduledDeliveryAt) : new Date(now.getTime() + (Number(waitingHours) || 48) * 3600 * 1000);
+    const deliveryDate = parseCanonicalDelivery(scheduledDeliveryAt,Number(waitingHours),now.getTime());
 
     let letter: any = null;
     if (requestedId && ObjectId.isValid(requestedId)) {
@@ -2406,23 +2239,21 @@ app.post(['/api/letters/draft', '/api/letters/save-draft'], requireAuth, async (
     }
 
     if (letter) {
+      if(letter.status!=='DRAFT')return res.status(409).json({success:false,error:'A sealed letter cannot be modified.'});
       await lettersColl.updateOne(
-        { _id: letter._id },
+        { _id: letter._id, status:'DRAFT' },
         {
           $set: {
             letterType: type,
             templateId,
             recipientName: recipientName.trim(),
             recipientEmail: recipientEmail.trim().toLowerCase(),
-            salutation: greeting,
-            body: content,
-            signoff,
+            ...protectLetterFields(letter._id.toString(),{salutation:greeting,body:content,signoff,attachments}),
             recipientVerificationMethod: verificationMethod,
             scheduledDeliveryAt: deliveryDate,
             deliveryDate,
             waitingHours: Number(waitingHours) || 48,
             postmarkCity,
-            attachments,
             updatedAt: now,
           },
         }
@@ -2444,8 +2275,8 @@ app.post(['/api/letters/draft', '/api/letters/save-draft'], requireAuth, async (
       });
     }
 
-    const newId = requestedId && ObjectId.isValid(requestedId) ? new ObjectId(requestedId) : new ObjectId();
-    const trackingCode = `OL-${Math.floor(1000 + Math.random() * 9000)}-${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
+    const newId = new ObjectId();
+    const trackingCode = 'OL-'+crypto.randomBytes(8).toString('hex').toUpperCase();
 
     const draftDoc = {
       _id: newId,
@@ -2456,17 +2287,14 @@ app.post(['/api/letters/draft', '/api/letters/save-draft'], requireAuth, async (
       recipientEmail: recipientEmail.trim().toLowerCase(),
       letterType: type,
       templateId,
-      salutation: greeting,
-      body: content,
-      signoff,
+      ...protectLetterFields(newId.toString(),{salutation:greeting,body:content,signoff,attachments}),
       status: 'DRAFT',
       deliveryDate,
       scheduledDeliveryAt: deliveryDate,
       trackingCode,
       recipientVerificationMethod: verificationMethod,
       postmarkCity,
-      waitingHours: Number(waitingHours) || 48,
-      attachments,
+      waitingHours: Math.max(48,Number(waitingHours)||48),
       createdAt: now,
       updatedAt: now,
     };
@@ -2488,7 +2316,7 @@ app.post(['/api/letters/draft', '/api/letters/save-draft'], requireAuth, async (
       },
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2516,7 +2344,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     }
 
     const input = parseResult.data;
-    const trackingCode = `OL-${Math.floor(1000 + Math.random() * 9000)}-${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
+    if(input.content.length>100000||input.greeting.length>1000||input.signoff.length>1000|| (req.body.attachments!==undefined && (!Array.isArray(req.body.attachments)||JSON.stringify(req.body.attachments).length>1000000)))return res.status(400).json({success:false,error:'Letter content or enclosures exceed the permitted size.'});
+    const trackingCode = 'OL-'+crypto.randomBytes(8).toString('hex').toUpperCase();
     const rawDeliveryToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashSha256(rawDeliveryToken);
 
@@ -2537,17 +2366,10 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     const now = new Date();
     const createdAt = now;
 
-    // ONE CANONICAL SERVER-SIDE CALCULATION:
-    let deliveryDate: Date;
-    if (input.scheduledDeliveryAt) {
-      const parsed = new Date(input.scheduledDeliveryAt);
-      if (!isNaN(parsed.getTime())) {
-        deliveryDate = parsed;
-      } else {
-        deliveryDate = new Date(createdAt.getTime() + (input.waitingHours || 48) * 3600 * 1000);
-      }
-    } else {
-      deliveryDate = new Date(createdAt.getTime() + (input.waitingHours || 48) * 3600 * 1000);
+    // Server-enforced minimum: untrusted scheduling fields cannot shorten delivery.
+    const deliveryDate=parseCanonicalDelivery(input.scheduledDeliveryAt,input.waitingHours,now.getTime());
+    if(input.verificationMethod==='passphrase' && (!input.passphrase || input.passphrase.trim().length<4 || Buffer.byteLength(input.passphrase)>72)) {
+      return res.status(400).json({success:false,error:'A valid passphrase is required to seal the letter.'});
     }
 
     // CRITICAL: Always use req.user.id as senderId (never trust client body senderId)
@@ -2572,8 +2394,15 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     const hasMedia = Boolean(input.hasMediaAttachment || req.body.personalMessage?.hasMediaAttachment || req.body.personalMessage?.mediaStorageKey);
     const mediaType = input.mediaType || req.body.personalMessage?.mediaType || (req.body.personalMessage?.type === 'VIDEO' ? 'VIDEO' : req.body.personalMessage?.type === 'VOICE' ? 'VOICE' : undefined);
     const mediaStorageKey = input.mediaStorageKey || req.body.personalMessage?.mediaStorageKey || undefined;
-    const mediaStatus = input.mediaStatus || req.body.personalMessage?.mediaStatus || 'PENDING';
+    const mediaStatus = 'PENDING';
 
+    if (linkedPaymentId) {
+      const payment=await paymentsColl.findOne({$or:[{paymentId:linkedPaymentId},...(ObjectId.isValid(linkedPaymentId)?[{_id:new ObjectId(linkedPaymentId)}]:[])],userId:{$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]}});
+      if(!payment || (payment.letterId && !/^ol-\d+$/.test(String(payment.letterId)) && !await lettersColl.findOne({_id:ObjectId.isValid(payment.letterId)?new ObjectId(payment.letterId):payment.letterId,senderId:{$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]},status:'DRAFT'}))) {
+        return res.status(403).json({success:false,error:'Invalid or already linked payment.'});
+      }
+      if(mediaStorageKey&&!await mediaMetadataColl.findOne({storageKey:mediaStorageKey,userId:{$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]},paymentId:{$in:[payment._id.toString(),payment.paymentId]}}))return res.status(403).json({success:false,error:'Invalid media attachment.'});
+    } else if(hasMedia||mediaStorageKey)return res.status(400).json({success:false,error:'A valid media payment is required.'});
     // 1. Insert Letter document in MongoDB with distinct sender and recipient identities
     await lettersColl.insertOne({
       _id: letterId,
@@ -2584,9 +2413,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       recipientName,
       letterType: input.type,
       templateId: input.templateId,
-      salutation: input.greeting,
-      body: input.content,
-      signoff: input.signoff,
+      ...protectLetterFields(letterId.toString(),{salutation:input.greeting,body:input.content,signoff:input.signoff,attachments:req.body.attachments||[]}),
       status: input.status,
       deliveryDate,
       scheduledDeliveryAt: deliveryDate,
@@ -2595,8 +2422,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       secretPassphraseHash: passphraseHash,
       postmarkCity: input.postmarkCity || 'Central Postal Archive',
       waitingHours: input.waitingHours,
-      attachments: req.body.attachments || [],
-      personalMessage: req.body.personalMessage || undefined,
+      personalMessage: hasMedia ? {type:mediaType, paymentId:linkedPaymentId, mediaStorageKey,mediaStatus:'PENDING'} : undefined,
       hasMediaAttachment: hasMedia,
       mediaType: mediaType || undefined,
       mediaStorageKey: mediaStorageKey || undefined,
@@ -2611,6 +2437,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     if (linkedPaymentId) {
       try {
         const foundPayment = await paymentsColl.findOne({
+          userId: {$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]},
           $or: [
             { paymentId: linkedPaymentId },
             ...(ObjectId.isValid(linkedPaymentId) ? [{ _id: new ObjectId(linkedPaymentId) }] : [{ _id: linkedPaymentId }]),
@@ -2619,7 +2446,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
 
         if (foundPayment) {
           await paymentsColl.updateOne(
-            { _id: foundPayment._id },
+            { _id: foundPayment._id, userId: {$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]} },
             {
               $set: {
                 letterId: letterId.toString(),
@@ -2632,6 +2459,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
           );
           await mediaMetadataColl.updateMany(
             {
+              userId: {$in:[senderId,...(ObjectId.isValid(senderId)?[new ObjectId(senderId)]:[])]},
               $or: [
                 { paymentId: foundPayment._id.toString() },
                 { paymentId: foundPayment.paymentId },
@@ -2666,8 +2494,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       _id: new ObjectId(),
       letterId,
       tokenHash,
-      rawToken: rawDeliveryToken,
-      expiresAt: new Date(now.getTime() + 30 * 24 * 3600 * 1000),
+      rawToken: protectDeliveryToken(rawDeliveryToken,letterId.toString()),
+      expiresAt: new Date(Math.max(now.getTime(),deliveryDate.getTime()) + 30 * 86400000),
       createdAt: now,
     });
 
@@ -2819,8 +2647,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       deliveryToken: rawDeliveryToken,
     });
   } catch (err: any) {
-    console.error('Error posting letter:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Error posting letter:', err?.name || 'Error');
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2843,27 +2671,27 @@ app.get('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
     }
 
     // Verify ownership or recipient or admin privileges
-    const isAdmin = await verifyAdminServerSide(req);
     const userId = req.user!.id;
     const userEmail = (req.user!.email || '').toLowerCase();
 
     const isSender =
       letter.senderId?.toString() === userId ||
       (ObjectId.isValid(userId) && letter.senderId?.toString() === new ObjectId(userId).toString()) ||
-      letter.senderEmail?.toLowerCase() === userEmail;
+      (!letter.senderId && req.user!.emailVerified && letter.senderEmail?.toLowerCase() === userEmail);
 
-    const isRecipient = letter.recipientEmail?.toLowerCase() === userEmail;
+    const isRecipient = req.user!.emailVerified && letter.recipientEmail?.toLowerCase() === userEmail;
 
-    if (!isSender && !isRecipient && !isAdmin) {
+    if (!isSender && !isRecipient) {
       return res.status(403).json({ success: false, error: 'Access denied to this correspondence.' });
     }
 
     // For recipients: strictly enforce sealed protection if delivery date has not arrived
     const nowMs = Date.now();
     const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const isDelivered = letter.status === 'DELIVERED' || letter.status === 'OPENED' || letter.status === 'COMPLETED' || (nowMs >= deliveryTimeMs);
+    const isDelivered = deliveryArrived(letter,deliveryTimeMs,nowMs);
 
-    if (isRecipient && !isSender && !isAdmin && !isDelivered) {
+    if (isRecipient && !isSender) {
+      if(letter.status==='DRAFT')return res.status(404).json({success:false,error:'Letter not found.'});
       return res.json({
         success: true,
         letter: {
@@ -2877,9 +2705,9 @@ app.get('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
             day: 'numeric',
             year: 'numeric',
           }),
-          status: 'IN_TRANSIT',
+          status: isDelivered?'DELIVERED':'IN_TRANSIT',
           isSealed: true,
-          canOpen: false,
+          canOpen: isDelivered,
           sealedMessage: 'SEALED IN TRANSIT · Your letter is still making its way to you.',
           scheduledDeliveryAt: letter.deliveryDate ? new Date(letter.deliveryDate).toISOString() : undefined,
           postmarkCity: letter.postmarkCity || 'Central Postal Archive',
@@ -2890,7 +2718,7 @@ app.get('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
     const mapped = await mapLetterDocToResponse(letter, db, req.user);
     res.json({ success: true, letter: mapped });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -2918,11 +2746,15 @@ app.post('/api/letters/:id/post', requireAuth, async (req: AuthenticatedRequest,
       return res.status(403).json({ success: false, error: 'Access denied: You can only post your own correspondence.' });
     }
 
+    if(letter.status!=='DRAFT')return res.status(409).json({success:false,error:'Letter already sealed.'});
+    if(!letter.recipientEmail || (letter.recipientVerificationMethod==='passphrase' && !letter.secretPassphraseHash))return res.status(400).json({success:false,error:'Complete recipient and verification details first.'});
     const now = new Date();
-    await lettersColl.updateOne(
-      { _id: letter._id },
+    const deliveryDate=parseCanonicalDelivery(letter.deliveryDate,letter.waitingHours,now.getTime());
+    const posted=await lettersColl.updateOne(
+      { _id: letter._id, status:'DRAFT' },
       {
         $set: {
+          deliveryDate,scheduledDeliveryAt:deliveryDate,
           status: 'SCHEDULED',
           postedAt: now,
           updatedAt: now,
@@ -2930,8 +2762,10 @@ app.post('/api/letters/:id/post', requireAuth, async (req: AuthenticatedRequest,
       }
     );
 
+    if(!posted.modifiedCount)return res.status(409).json({success:false,error:'Letter already sealed.'});
+    letter.deliveryDate=deliveryDate;
     const existingToken = await tokensColl.findOne({ letterId: letter._id });
-    let rawDeliveryToken = existingToken?.rawToken || '';
+    let rawDeliveryToken = readDeliveryToken(existingToken) || '';
     if (!existingToken) {
       rawDeliveryToken = crypto.randomBytes(32).toString('hex');
       const tokenHash = hashSha256(rawDeliveryToken);
@@ -2939,8 +2773,8 @@ app.post('/api/letters/:id/post', requireAuth, async (req: AuthenticatedRequest,
         _id: new ObjectId(),
         letterId: letter._id,
         tokenHash,
-        rawToken: rawDeliveryToken,
-        expiresAt: new Date(now.getTime() + 30 * 24 * 3600 * 1000),
+        rawToken: protectDeliveryToken(rawDeliveryToken,letter._id.toString()),
+        expiresAt: new Date(deliveryDate.getTime() + 30 * 86400000),
         createdAt: now,
       });
     }
@@ -2963,8 +2797,8 @@ app.post('/api/letters/:id/post', requireAuth, async (req: AuthenticatedRequest,
     const senderName = letter.senderName || req.user?.fullName || 'Correspondent';
     const recipientEmail = (recipientDoc?.email || letter.recipientEmail || '').toLowerCase();
     const recipientName = recipientDoc?.displayName || letter.recipientName || 'Recipient';
-    const deliveryDate = new Date(letter.deliveryDate || letter.scheduledDeliveryAt || now);
-    const scheduledArrivalFormatted = deliveryDate.toLocaleString('en-US', {
+    const arrivalDate = new Date(letter.deliveryDate || letter.scheduledDeliveryAt || now);
+    const scheduledArrivalFormatted = arrivalDate.toLocaleString('en-US', {
       month: 'long',
       day: 'numeric',
       year: 'numeric',
@@ -3047,7 +2881,7 @@ app.post('/api/letters/:id/post', requireAuth, async (req: AuthenticatedRequest,
       deliveryToken: rawDeliveryToken || undefined,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3074,6 +2908,7 @@ app.put('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
       return res.status(403).json({ success: false, error: 'Access denied: You can only edit your own correspondence.' });
     }
 
+    if(letter.status!=='DRAFT')return res.status(409).json({success:false,error:'A sealed letter cannot be modified.'});
     const {
       salutation,
       greeting,
@@ -3087,7 +2922,7 @@ app.put('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
       type,
       scheduledDeliveryAt,
       waitingHours,
-      verificationMethod,
+      verificationMethod,passphrase,
     } = req.body;
 
     const updateFields: any = { updatedAt: new Date() };
@@ -3097,10 +2932,15 @@ app.put('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
     if (templateId !== undefined) updateFields.templateId = templateId;
     if (type !== undefined || letterType !== undefined) updateFields.letterType = type ?? letterType;
     if (waitingHours !== undefined) updateFields.waitingHours = waitingHours;
-    if (scheduledDeliveryAt !== undefined) updateFields.deliveryDate = new Date(scheduledDeliveryAt);
-    if (verificationMethod !== undefined) updateFields.recipientVerificationMethod = verificationMethod;
-
-    await lettersColl.updateOne({ _id: letter._id }, { $set: updateFields });
+    if (scheduledDeliveryAt !== undefined) updateFields.deliveryDate=updateFields.scheduledDeliveryAt=parseCanonicalDelivery(scheduledDeliveryAt,waitingHours);
+    if (verificationMethod !== undefined) {
+      if(!['otp','passphrase','open'].includes(verificationMethod))return res.status(400).json({success:false,error:'Invalid verification method.'});
+      updateFields.recipientVerificationMethod=verificationMethod;
+    }
+    if(passphrase!==undefined){if(typeof passphrase!=='string'||passphrase.trim().length<4||Buffer.byteLength(passphrase)>72)return res.status(400).json({success:false,error:'Invalid passphrase.'});updateFields.secretPassphraseHash=await bcrypt.hash(passphrase.trim().toLowerCase(),12);}
+    if(recipientEmail!==undefined)updateFields.recipientEmail=String(recipientEmail).trim().toLowerCase();
+    if(recipientName!==undefined)updateFields.recipientName=String(recipientName).trim();
+    await lettersColl.updateOne({ _id: letter._id,status:'DRAFT' }, { $set: protectLetterFields(letter._id.toString(),updateFields) });
 
     if (recipientName || recipientEmail) {
       const recipientUpdate: any = {};
@@ -3113,7 +2953,7 @@ app.put('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, res) 
     const mapped = await mapLetterDocToResponse(updated, db, req.user);
     res.json({ success: true, letter: mapped });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3147,7 +2987,7 @@ app.delete('/api/letters/:id', requireAuth, async (req: AuthenticatedRequest, re
 
     res.json({ success: true, message: 'Correspondence removed.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3160,116 +3000,38 @@ export { resolveDeliveryDate, parseToMs };
 
 // Helper to resolve letter and recipient records securely from a delivery token or tracking code
 async function resolveLetterFromToken(rawToken: string, db: any) {
-  if (!rawToken || typeof rawToken !== 'string') return null;
-  const cleanToken = rawToken.trim();
-  const tokenHash = hashSha256(cleanToken);
-
-  const tokensColl = db.collection('deliveryTokens');
-  const lettersColl = db.collection('letters');
-  const recipientsColl = db.collection('letterRecipients');
-
-  let tokenRec: any = null;
-  let letter: any = null;
-
-  const validTokenCondition = {
-    $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gte: new Date() } }],
-    $and: [{ revoked: { $ne: true } }],
-  };
-
-  // 1. Primary lookup: By SHA-256 hash in deliveryTokens collection
-  tokenRec = await tokensColl.findOne({
-    tokenHash,
-    ...validTokenCondition,
-  });
-
-  if (tokenRec) {
-    letter = await lettersColl.findOne({
-      _id: ObjectId.isValid(tokenRec.letterId) ? new ObjectId(tokenRec.letterId) : tokenRec.letterId,
-    });
-  }
-
-  // 2. Direct token record fallback: By rawToken or tokenHash
-  if (!letter) {
-    tokenRec = await tokensColl.findOne({
-      $and: [
-        { $or: [{ tokenHash: cleanToken }, { rawToken: cleanToken }] },
-        validTokenCondition,
-      ],
-    });
-    if (tokenRec) {
-      letter = await lettersColl.findOne({
-        _id: ObjectId.isValid(tokenRec.letterId) ? new ObjectId(tokenRec.letterId) : tokenRec.letterId,
-      });
-    }
-  }
-
-  // 3. Tracking code lookup (case-insensitive)
-  if (!letter) {
-    const letterByCode = await lettersColl.findOne({
-      trackingCode: { $regex: new RegExp(`^${cleanToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-    });
-    if (letterByCode) {
-      tokenRec = await tokensColl.findOne({
-        $and: [
-          { $or: [{ letterId: letterByCode._id }, { letterId: letterByCode._id.toString() }] },
-          { $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gte: new Date() } }] },
-          { revoked: { $ne: true } },
-        ],
-      });
-      if (tokenRec || !(await tokensColl.findOne({ $or: [{ letterId: letterByCode._id }, { letterId: letterByCode._id.toString() }] }))) {
-        letter = letterByCode;
+  if(typeof rawToken!=='string'||rawToken.length>256||!rawToken.trim())return null;
+  const cleanToken=rawToken.trim();const hash=hashSha256(cleanToken);
+  const tokens=db.collection('deliveryTokens');const letters=db.collection('letters');
+  const valid={$or:[{expiresAt:{$gt:new Date()}},{expiresAt:null},{expiresAt:{$exists:false}}],revoked:{$ne:true}};
+  let tokenRec=await tokens.findOne({tokenHash:hash,...valid});
+  let legacyAlias=false;
+  let letter:any=null;
+  if(tokenRec) {
+    letter=await letters.findOne({_id:ObjectId.isValid(tokenRec.letterId)?new ObjectId(tokenRec.letterId):tokenRec.letterId});
+    legacyAlias=!/^[a-f0-9]{64}$/i.test(cleanToken);
+  } else {
+    // Do not treat a hash, tracking code or DB identifier as a bearer credential.
+    // Existing historical references can recover via recipient verification only.
+    legacyAlias=true;
+    tokenRec=await tokens.findOne({$and:[{$or:[{tokenHash:cleanToken},{rawToken:cleanToken}]},valid]});
+    if(tokenRec)letter=await letters.findOne({_id:ObjectId.isValid(tokenRec.letterId)?new ObjectId(tokenRec.letterId):tokenRec.letterId});
+    if(!letter) {
+      letter=await letters.findOne({$or:[{trackingCode:cleanToken},...(ObjectId.isValid(cleanToken)?[{_id:new ObjectId(cleanToken)}]:[])]});
+      if(letter){
+        const ref={$in:[letter._id,letter._id.toString()]};
+        tokenRec=await tokens.findOne({letterId:ref,...valid});
+        if(!tokenRec&&await tokens.findOne({letterId:ref}))return null;
       }
     }
   }
-
-  // 4. Letter ObjectId lookup fallback (e.g. /letter/<letter-id> clicked from email or browser)
-  if (!letter && ObjectId.isValid(cleanToken)) {
-    const letterById = await lettersColl.findOne({ _id: new ObjectId(cleanToken) });
-    if (letterById) {
-      tokenRec = await tokensColl.findOne({
-        $and: [
-          { $or: [{ letterId: letterById._id }, { letterId: letterById._id.toString() }] },
-          { $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gte: new Date() } }] },
-          { revoked: { $ne: true } },
-        ],
-      });
-      if (tokenRec || !(await tokensColl.findOne({ $or: [{ letterId: letterById._id }, { letterId: letterById._id.toString() }] }))) {
-        letter = letterById;
-      }
-    }
-  }
-
-  if (!letter) return null;
-
-  const recipient = await recipientsColl.findOne({
-    $or: [{ letterId: letter._id }, { letterId: letter._id.toString() }],
-  });
-
-  const resolvedTokenHash = tokenRec?.tokenHash || tokenHash;
-
-  return { letter, tokenRec, recipient, tokenHash: resolvedTokenHash };
+  if(!letter||letter.status==='DRAFT')return null;
+  const recipient=await db.collection('letterRecipients').findOne({letterId:{$in:[letter._id,letter._id.toString()]}});
+  return {letter,recipient,tokenRec,legacyAlias,tokenHash:tokenRec?.tokenHash||hash,verificationMethod:requiredVerification(letter,recipient,legacyAlias)};
 }
-
-// Helper to verify if the current HTTP request has a verified recipient session for a specific letter
-function isRecipientSessionVerified(req: express.Request, letterId: string): boolean {
-  const rcptCookieName = `oldletters_rcpt_${letterId}`;
-  const candidateToken =
-    req.cookies?.[rcptCookieName] ||
-    req.headers['x-recipient-token'] ||
-    (req.headers.authorization?.startsWith('Bearer rcpt_') ? req.headers.authorization.slice(7) : null);
-
-  if (candidateToken && typeof candidateToken === 'string') {
-    try {
-      const cleanJwt = candidateToken.startsWith('rcpt_') ? candidateToken.slice(5) : candidateToken;
-      const decoded: any = jwt.verify(cleanJwt, JWT_SECRET);
-      if (decoded && decoded.letterId === letterId && decoded.verified === true) {
-        return true;
-      }
-    } catch {
-      // Invalid or expired recipient session token
-    }
-  }
-  return false;
+function isRecipientSessionVerified(req: express.Request, letterId:string, tokenHash?:string):boolean{
+  const candidate=req.cookies?.['oldletters_rcpt_'+letterId]||req.headers['x-recipient-token'];
+  return typeof candidate==='string'&&verifyRecipientSession(candidate,letterId,tokenHash);
 }
 
 // 4. Delivery Token: Retrieve public letter metadata (STRICTLY NO content before verified arrival)
@@ -3286,7 +3048,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
       return res.status(404).json({ success: false, error: 'Correspondence not found or delivery link expired.' });
     }
 
-    const { letter, recipient } = resolved;
+    const { letter, recipient, tokenHash, legacyAlias, verificationMethod } = resolved;
     if (letter.status === 'CANCELLED') {
       return res.status(410).json({
         success: false,
@@ -3297,8 +3059,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
     const nowMs = Date.now();
     const now = new Date(nowMs);
     const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const isDeliveredByStatus = letter.status === 'DELIVERED' || letter.status === 'OPENED' || letter.status === 'COMPLETED';
-    const isArrived = isDeliveredByStatus || (nowMs >= deliveryTimeMs);
+    const isArrived = deliveryArrived(letter,deliveryTimeMs,nowMs);
     const remainingMs = isArrived ? 0 : Math.max(0, deliveryTimeMs - nowMs);
     // When in transit (not arrived), remainingSeconds must be at least 1 so it never outputs 0m 0s prematurely
     const remainingSeconds = isArrived ? 0 : Math.max(1, Math.ceil(remainingMs / 1000));
@@ -3330,8 +3091,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
       }
     }
 
-    const verificationMethod = letter.recipientVerificationMethod || 'open';
-    const isVerifiedSession = isArrived && isRecipientSessionVerified(req, letter._id.toString());
+    const isVerifiedSession = isArrived && isRecipientSessionVerified(req, letter._id.toString(),tokenHash);
     const isAuthorizedToRead = isVerifiedSession || (verificationMethod === 'open');
 
     // 1. BEFORE ARRIVAL: STRICTLY SEALED IN TRANSIT. NEVER RETURN LETTER BODY/CONTENT.
@@ -3344,9 +3104,9 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
         isVerified: false,
         metadata: {
           trackingCode: letter.trackingCode,
-          senderName: senderDisplayName,
-          recipientName: recipient?.displayName || letter.recipientName || 'Recipient',
-          recipientEmailMasked: maskedEmail,
+          senderName: legacyAlias?'A correspondent':senderDisplayName,
+          recipientName: legacyAlias?'Recipient':recipient?.displayName || letter.recipientName || 'Recipient',
+          recipientEmailMasked: legacyAlias?'***':maskedEmail,
           verificationMethod,
           status: 'IN TRANSIT',
           isDelivered: false,
@@ -3369,23 +3129,15 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
 
     // 2. AFTER ARRIVAL & AUTHORIZED TO READ (open verification OR already verified session):
     if (isAuthorizedToRead) {
+      const openedLetter=readLetterFields(letter);
       // Auto-issue recipient verification session token and cookie
-      const recipientAccessToken = jwt.sign(
-        {
-          letterId: letter._id.toString(),
-          trackingCode: letter.trackingCode,
-          verified: true,
-          scope: 'recipient_read',
-        },
-        JWT_SECRET,
-        { expiresIn: '30d' }
-      );
+      const recipientAccessToken = signRecipientSession(letter._id.toString(),tokenHash);
       const secure = getCookieSecurity(req);
       res.cookie(`oldletters_rcpt_${letter._id.toString()}`, recipientAccessToken, {
         httpOnly: true,
         secure,
         sameSite: 'lax',
-        maxAge: 30 * 24 * 3600 * 1000,
+        maxAge: 2 * 3600 * 1000,
         path: '/',
       });
 
@@ -3439,7 +3191,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
         isArrived: true,
         canUnseal: true,
         isVerified: true,
-        recipientAccessToken,
+        recipientAccessToken: testOnly() ? recipientAccessToken : undefined,
         metadata: {
           trackingCode: letter.trackingCode,
           senderName: senderDisplayName,
@@ -3474,10 +3226,10 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
             day: 'numeric',
             year: 'numeric',
           }),
-          greeting: letter.salutation,
-          content: letter.body,
-          signoff: letter.signoff,
-          attachments: letter.attachments || [],
+          greeting: openedLetter.salutation,
+          content: openedLetter.body,
+          signoff: openedLetter.signoff,
+          attachments: openedLetter.attachments || [],
           status: letter.status,
           personalMessage,
           paidFeatures: paidList.map((pf: any) => pf.featureCode),
@@ -3494,9 +3246,9 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
       isVerified: false,
       metadata: {
         trackingCode: letter.trackingCode,
-        senderName: senderDisplayName,
-        recipientName: recipient?.displayName || letter.recipientName || 'Recipient',
-        recipientEmailMasked: maskedEmail,
+        senderName: legacyAlias?'A correspondent':senderDisplayName,
+        recipientName: legacyAlias?'Recipient':recipient?.displayName || letter.recipientName || 'Recipient',
+        recipientEmailMasked: legacyAlias?'***':maskedEmail,
         verificationMethod,
         status: letter.status,
         isDelivered: true,
@@ -3516,7 +3268,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
       },
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3537,12 +3289,13 @@ app.post(['/api/delivery/request-otp', '/api/recipient/request-otp'], async (req
       return res.status(404).json({ success: false, error: 'Correspondence not found.' });
     }
 
-    const { letter, recipient } = resolved;
+    const { letter, recipient, tokenHash, legacyAlias, verificationMethod } = resolved;
+    if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
+    if(verificationMethod!=='otp')return res.status(400).json({success:false,error:'This correspondence does not use email verification.'});
     const nowMs = Date.now();
     const now = new Date(nowMs);
     const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const isDeliveredByStatus = letter.status === 'DELIVERED' || letter.status === 'OPENED' || letter.status === 'COMPLETED';
-    const isArrived = isDeliveredByStatus || (nowMs >= deliveryTimeMs);
+    const isArrived = deliveryArrived(letter,deliveryTimeMs,nowMs);
     const remainingMs = isArrived ? 0 : Math.max(0, deliveryTimeMs - nowMs);
     const remainingHours = Math.ceil(remainingMs / (1000 * 60 * 60));
 
@@ -3554,7 +3307,8 @@ app.post(['/api/delivery/request-otp', '/api/recipient/request-otp'], async (req
       });
     }
 
-    if (!recipient || !recipient.email) {
+    const recipientEmail=recipient?.email||letter.recipientEmail;
+    if (!recipientEmail) {
       return res.status(400).json({ success: false, error: 'Recipient address not registered.' });
     }
 
@@ -3568,34 +3322,20 @@ app.post(['/api/delivery/request-otp', '/api/recipient/request-otp'], async (req
       return res.status(429).json({ success: false, error: 'Too many OTP requests. Please wait 15 minutes.' });
     }
 
-    await otpColl.updateOne({ letterId: letter._id, used: false }, { $set: { used: true } });
-
-    const otpCode = crypto.randomInt(100000, 999999).toString();
-    const otpHash = hashSha256(otpCode);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await otpColl.insertOne({
-      _id: new ObjectId(),
-      email: recipient.email,
-      letterId: letter._id,
-      otpHash,
-      attempts: 0,
-      expiresAt,
-      used: false,
-      createdAt: new Date(),
-    });
+    if(!isEmailConfigured()&&!testOnly())return res.status(503).json({success:false,error:'Email verification temporarily unavailable.'});
+    const otpCode=await issueOtp(db,'delivery',letter._id.toString(),recipientEmail,new Date(Date.now()+10*60000),letter._id);
 
     await eventsColl.insertOne({
       _id: new ObjectId(),
       letterId: letter._id,
       eventType: 'OTP_SENT',
-      metadata: { recipientEmail: recipient.email },
+      metadata: { recipientEmail: recipientEmail },
       createdAt: new Date(),
     });
 
     if (isEmailConfigured()) {
-      await sendMail({
-        to: recipient.email,
+      const mailed=await sendMail({
+        to: recipientEmail,
         subject: 'Your letter has arrived — OLD-LETTERS Verification Code',
         html: `
           <div style="background-color: #faf9f7; padding: 40px; font-family: serif; color: #134e4a; text-align: center;">
@@ -3614,16 +3354,17 @@ app.post(['/api/delivery/request-otp', '/api/recipient/request-otp'], async (req
           </div>
         `,
       });
+      if(!mailed.success)return res.status(503).json({success:false,error:'Email dispatch failed. Please try again.'});
     }
 
     const isProdEnv = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
     res.json({
       success: true,
       message: 'Verification code dispatched to recipient email.',
-      devOtpHint: (!isEmailConfigured() && !isProdEnv) ? otpCode : undefined,
+      devOtpHint: (!isEmailConfigured() && testOnly()) ? otpCode : undefined,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3641,7 +3382,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
     }
 
     const { token, otp, passphrase } = parseResult.data;
-    const verificationMethod = parseResult.data.verificationMethod || (otp ? 'otp' : passphrase ? 'passphrase' : 'open');
+    const requestedMethod = parseResult.data.verificationMethod || (otp?'otp':passphrase?'passphrase':'open');
     const db = await getDb();
     const lettersColl = db.collection('letters');
     const recipientsColl = db.collection('letterRecipients');
@@ -3655,7 +3396,9 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
       return res.status(404).json({ success: false, error: 'Correspondence not found or link expired.' });
     }
 
-    const { letter, recipient, tokenHash } = resolved;
+    const { letter, recipient, tokenHash, verificationMethod } = resolved;
+    if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
+    if(requestedMethod!==verificationMethod)return res.status(403).json({success:false,error:'Required recipient verification method must be used.'});
     const clientIp = getClientIp(req);
     const ipAllowed = await checkDistributedRateLimit(req, res, `ip:delivery_verify:${clientIp}`, 30, 15 * 60 * 1000);
     if (!ipAllowed) {
@@ -3669,8 +3412,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
     const nowMs = Date.now();
     const now = new Date(nowMs);
     const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const isDeliveredByStatus = letter.status === 'DELIVERED' || letter.status === 'OPENED' || letter.status === 'COMPLETED';
-    const isArrived = isDeliveredByStatus || (nowMs >= deliveryTimeMs);
+    const isArrived = deliveryArrived(letter,deliveryTimeMs,nowMs);
     const remainingMs = isArrived ? 0 : Math.max(0, deliveryTimeMs - nowMs);
     const remainingHours = Math.ceil(remainingMs / (1000 * 60 * 60));
 
@@ -3688,29 +3430,10 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
       // Direct unsealing is permitted once the arrival time is reached
       isVerified = true;
     } else if (verificationMethod === 'otp') {
-      const activeOtp = await otpColl.findOne({
-        letterId: letter._id,
-        used: false,
-        expiresAt: { $gte: new Date() },
-      });
-
-      if (!activeOtp) {
-        return res.status(400).json({ success: false, error: 'Verification code expired or invalid. Please request a new code.' });
+      if(!await consumeOtp(db,'delivery',letter._id.toString(),String(otp||'').trim(),{letterId:{$in:[letter._id,letter._id.toString()]}})) {
+        return res.status(401).json({success:false,error:'Incorrect, expired or already used verification code.'});
       }
-
-      if (activeOtp.attempts >= 5) {
-        await otpColl.updateOne({ _id: activeOtp._id }, { $set: { used: true } });
-        return res.status(429).json({ success: false, error: 'Maximum attempts exceeded. Verification locked.' });
-      }
-
-      const inputHash = hashSha256(String(otp || '').trim());
-      if (inputHash === activeOtp.otpHash) {
-        await otpColl.updateOne({ _id: activeOtp._id }, { $set: { used: true } });
-        isVerified = true;
-      } else {
-        await otpColl.updateOne({ _id: activeOtp._id }, { $inc: { attempts: 1 } });
-        return res.status(401).json({ success: false, error: 'Incorrect verification code.' });
-      }
+      isVerified=true;
     } else if (verificationMethod === 'passphrase') {
       const inputPassphrase = String(passphrase || '').trim().toLowerCase();
       if (!letter.secretPassphraseHash) {
@@ -3732,6 +3455,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
     }
 
     if (isVerified) {
+      const openedLetter=readLetterFields(letter);
       await lettersColl.updateOne(
         { _id: letter._id },
         {
@@ -3783,11 +3507,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
       }
 
       // Generate signed recipient session token to preserve verified state across page refreshes
-      const recipientAccessToken = 'rcpt_' + jwt.sign(
-        { letterId: letter._id.toString(), tokenHash, verified: true, role: 'RECIPIENT' },
-        JWT_SECRET,
-        { expiresIn: '7d' }
-      );
+      const recipientAccessToken=signRecipientSession(letter._id.toString(),tokenHash);
 
       // Set HTTP-only recipient verification cookie
       const secure = getCookieSecurity(req);
@@ -3795,7 +3515,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
         httpOnly: true,
         secure,
         sameSite: 'lax',
-        maxAge: 7 * 24 * 3600 * 1000,
+        maxAge: 2 * 3600 * 1000,
         path: '/',
       });
 
@@ -3831,7 +3551,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
 
       return res.json({
         success: true,
-        recipientAccessToken,
+        recipientAccessToken: testOnly() ? recipientAccessToken : undefined,
         letter: {
           id: letter._id.toString(),
           trackingCode: letter.trackingCode,
@@ -3844,10 +3564,10 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
             day: 'numeric',
             year: 'numeric',
           }),
-          greeting: letter.salutation,
-          content: letter.body,
-          signoff: letter.signoff,
-          attachments: letter.attachments || [],
+          greeting: openedLetter.salutation,
+          content: openedLetter.body,
+          signoff: openedLetter.signoff,
+          attachments: openedLetter.attachments || [],
           status: 'OPENED',
           personalMessage,
           paidFeatures: paidList.map((pf: any) => pf.featureCode),
@@ -3857,7 +3577,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
 
     res.status(403).json({ success: false, error: 'Verification failed.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -3946,7 +3666,7 @@ export async function runDeliveryScheduler(db: any) {
         const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
 
         const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = tokenDoc?.rawToken || letter.trackingCode;
+        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
         const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
         const archiveUrl = `${APP_URL}/archive`;
 
@@ -4042,7 +3762,7 @@ export async function runDeliveryScheduler(db: any) {
         const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
 
         const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = tokenDoc?.rawToken || letter.trackingCode;
+        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
         const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
 
         const scheduledArrivalFormatted = deliveryDate.toLocaleString('en-US', {
@@ -4056,22 +3776,7 @@ export async function runDeliveryScheduler(db: any) {
 
         if (recipientEmail) {
           if (letter.recipientVerificationMethod === 'otp') {
-            const otpCode = crypto.randomInt(100000, 999999).toString();
-            const otpHash = hashSha256(otpCode);
-            const expiresAt = new Date(deliveryDate.getTime() + 60 * 60 * 1000);
-
-            await otpColl.updateMany({ letterId: letter._id, used: false }, { $set: { used: true } });
-
-            await otpColl.insertOne({
-              _id: new ObjectId(),
-              email: recipientEmail,
-              letterId: letter._id,
-              otpHash,
-              attempts: 0,
-              expiresAt,
-              used: false,
-              createdAt: now,
-            });
+            const otpCode=await issueOtp(db,'delivery',letter._id.toString(),recipientEmail,new Date(deliveryDate.getTime() + 60 * 60 * 1000),letter._id);
 
             try {
               const otpRes = await sendPreArrivalOtpRecipientEmail({
@@ -4161,7 +3866,7 @@ export async function runDeliveryScheduler(db: any) {
     const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
 
     const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-    let tokenStr = tokenDoc?.rawToken;
+    let tokenStr = readDeliveryToken(tokenDoc);
     if (!tokenStr) {
       tokenStr = crypto.randomBytes(32).toString('hex');
       const tokenHash = hashSha256(tokenStr);
@@ -4169,7 +3874,7 @@ export async function runDeliveryScheduler(db: any) {
         _id: new ObjectId(),
         letterId: letter._id,
         tokenHash,
-        rawToken: tokenStr,
+        rawToken: protectDeliveryToken(tokenStr,letter._id.toString()),
         expiresAt: new Date(now.getTime() + 30 * 24 * 3600 * 1000),
         createdAt: now,
       });
@@ -4187,25 +3892,13 @@ export async function runDeliveryScheduler(db: any) {
 
     if (recipientEmail) {
       if (letter.recipientVerificationMethod === 'otp') {
-        const existingOtp = await otpColl.findOne({
-          letterId: letter._id,
+        const existingOtp = await db.collection('otpChallenges').findOne({
+          purpose:'delivery',identifier:letter._id.toString(),
           used: false,
           expiresAt: { $gte: now },
         });
-        if (!existingOtp) {
-          const otpCode = crypto.randomInt(100000, 999999).toString();
-          const otpHash = hashSha256(otpCode);
-          await otpColl.insertOne({
-            _id: new ObjectId(),
-            email: recipientEmail,
-            letterId: letter._id,
-            otpHash,
-            attempts: 0,
-            expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
-            used: false,
-            createdAt: now,
-          });
-        }
+        // The arrival notification does not contain a code; the recipient can request a fresh one on arrival.
+        // Preserve any already-dispatched pre-arrival challenge.
       }
 
       const hasApprovedMedia = Boolean(
@@ -4280,12 +3973,14 @@ export async function runDeliveryScheduler(db: any) {
   let shouldRunMediaCleanup = false;
 
   try {
+    if (process.env.MEDIA_RETENTION_ENABLED === '1') {
     const claim = await schedulerStateColl.updateOne(
       { _id: 'media-retention-cleanup', lastRunDay: { $ne: cleanupDay } },
       { $set: { lastRunDay: cleanupDay, updatedAt: now } },
       { upsert: true }
     );
     shouldRunMediaCleanup = claim.modifiedCount === 1 || claim.upsertedCount === 1;
+    }
   } catch (claimErr: any) {
     // Concurrent scheduler ticks may race to claim the same day. The unique
     // _id index makes the losing upsert a harmless duplicate-key response.
@@ -4294,7 +3989,7 @@ export async function runDeliveryScheduler(db: any) {
     }
   }
 
-  if (shouldRunMediaCleanup) {
+  if (shouldRunMediaCleanup && process.env.MEDIA_RETENTION_ENABLED === '1') {
     try {
       const deliveredPastRetention = await lettersColl.find({
         status: { $in: ['DELIVERED', 'OPENED', 'COMPLETED'] },
@@ -4374,30 +4069,10 @@ export async function runDeliveryScheduler(db: any) {
 // Canonical production scheduler trigger endpoint (HTTP GET for Vercel Cron, POST for manual/testing)
 app.all(['/api/scheduler/tick', '/api/cron/delivery', '/api/internal/delivery/run'], async (req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    const incomingAuth = authHeader?.replace(/^Bearer\s+/i, '')?.trim();
-    const cronHeader = (req.headers['x-cron-secret'] as string)?.trim();
-    const querySecret = (req.query.secret as string)?.trim();
-
-    // In production or when CRON_SECRET is set, strictly enforce authorization
-    const expectedSecret = process.env.CRON_SECRET || CRON_SECRET;
-    const isProduction = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
-
-    if (process.env.CRON_SECRET || isProduction) {
-      const authorized =
-        (expectedSecret && incomingAuth === expectedSecret) ||
-        (expectedSecret && cronHeader === expectedSecret) ||
-        (expectedSecret && querySecret === expectedSecret);
-
-      if (!authorized) {
-        const isAdmin = await verifyAdminServerSide(req);
-        if (!isAdmin) {
-          return res.status(401).json({
-            success: false,
-            error: 'Unauthorized cron dispatch. Valid Authorization: Bearer <CRON_SECRET> or admin session required.',
-          });
-        }
-      }
+    const expectedSecret=process.env.CRON_SECRET;
+    const incomingAuth=req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+    if (!testOnly() && (!expectedSecret || expectedSecret.length<32 || !incomingAuth || !secureEqual(incomingAuth,expectedSecret))) {
+      return res.status(401).json({success:false,error:'Unauthorized cron dispatch.'});
     }
 
     const db = await getDb();
@@ -4412,15 +4087,16 @@ app.all(['/api/scheduler/tick', '/api/cron/delivery', '/api/internal/delivery/ru
       halfwayCount: result.halfwayCount,
       preArrivalCount: result.preArrivalCount,
       deliveredCount: result.deliveredCount,
-      processed: result.deliveredLetters,
+      processed: result.deliveredLetters.length,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
 // Testing / Simulation: Advance delivery date for a specific letter (for QA, testing & simulation)
 app.post(['/api/testing/advance-delivery', '/api/delivery/advance'], async (req, res) => {
+  if (!testOnly()) return res.status(404).json({success:false,error:'Not found.'});
   try {
     const { token, trackingCode, stage } = req.body;
     const lookup = token || trackingCode;
@@ -4471,7 +4147,7 @@ app.post(['/api/testing/advance-delivery', '/api/delivery/advance'], async (req,
       schedulerResult,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -4539,15 +4215,13 @@ app.post(['/api/payments', '/api/payments/create', '/payments', '/payments/creat
       }
     }
 
-    // Determine normalized media type & pricing (VOICE: 99, VIDEO: 149)
-    const normalizedMediaType: 'VOICE' | 'VIDEO' =
-      input.mediaType === 'VIDEO' ||
-      input.featureCode === 'VIDEO_NOTE' ||
-      input.featureCode === 'VIDEO' ||
-      input.amount === 149
-        ? 'VIDEO'
-        : 'VOICE';
-
+    // Price depends only on selected feature, never a caller-provided price.
+    const feature = input.featureCode || input.featureType || input.mediaType;
+    if (!feature) return res.status(400).json({success:false,error:'Select a paid feature.'});
+    const normalizedMediaType: 'VOICE' | 'VIDEO' = feature.startsWith('VIDEO') ? 'VIDEO' : 'VOICE';
+    if (feature!=='LIVE_MEETING' && [input.mediaType,input.featureType].filter(Boolean).some((v:any)=>v.startsWith('VIDEO')!== (normalizedMediaType==='VIDEO'))) {
+      return res.status(400).json({success:false,error:'Payment feature fields disagree.'});
+    }
     const cleanUpi = input.upiReference.trim();
     if (cleanUpi.length < 6) {
       return res.status(400).json({
@@ -4568,7 +4242,8 @@ app.post(['/api/payments', '/api/payments/create', '/payments', '/payments/creat
     const recipientEmail = (input.recipientEmail || letter?.recipientEmail || '').toLowerCase();
     const recipientName = input.recipientName || letter?.recipientName || 'Recipient';
     const senderName = input.senderName || req.user?.fullName || letter?.senderName || 'Correspondent';
-    const featureType = normalizedMediaType === 'VIDEO' ? 'VIDEO_MESSAGE' : 'VOICE_MESSAGE';
+    const featureType = feature==='LIVE_MEETING'?'LIVE_MEETING':normalizedMediaType === 'VIDEO' ? 'VIDEO_MESSAGE' : 'VOICE_MESSAGE';
+    if(input.amount!==paymentPrice(featureType)||input.currency!=='INR')return res.status(400).json({success:false,error:'Payment amount does not match the selected feature.'});
 
     if (existingPayment) {
       return res.status(200).json({
@@ -4625,7 +4300,7 @@ app.post(['/api/payments', '/api/payments/create', '/payments', '/payments/creat
       mediaStatus: 'AWAITING_RECORDING',
       mediaStorageKey: null,
       hasMediaAttachment: false,
-      paymentScreenshotId: input.screenshotUrl || undefined,
+      paymentScreenshotId: protectValue(input.screenshotUrl || undefined,`payment-receipt:${paymentId}`),
       adminNote: null,
       verifiedBy: null,
       verifiedAt: null,
@@ -4789,7 +4464,7 @@ app.post(['/api/payments/:id/media', '/api/letters/:id/media', '/payments/:id/me
           $or: [
             { userId: userId.toString() },
             ...(ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : []),
-            ...(req.user?.email ? [{ userEmail: req.user.email.toLowerCase() }] : []),
+            ...(req.user?.emailVerified && req.user?.email ? [{ userEmail: req.user.email.toLowerCase(), userId:{$exists:false} }] : []),
           ],
           status: 'PENDING',
         },
@@ -4856,6 +4531,7 @@ app.post(['/api/payments/:id/media', '/api/letters/:id/media', '/payments/:id/me
       return res.status(400).json({ success: false, error: sigCheck.error || 'Invalid media signature.' });
     }
 
+    mimeType=sigCheck.detectedMime!;
     const mediaType: 'VOICE' | 'VIDEO' =
       payment.mediaType || (mimeType.toLowerCase().includes('video') ? 'VIDEO' : 'VOICE');
     const storageKey = `media_${Date.now()}_${crypto.randomBytes(8).toString('hex')}`;
@@ -4971,7 +4647,7 @@ app.get(['/api/admin/media/:storageKey', '/admin/media/:storageKey', '/api/media
       return res.status(404).json({ success: false, error: 'Media stream not found in GridFS.' });
     }
 
-    res.setHeader('Content-Type', media.mimeType || (media.mediaType === 'VIDEO' ? 'video/webm' : 'audio/webm'));
+    res.setHeader('Content-Type', validateMediaSignature(download.buffer).detectedMime || 'application/octet-stream');
     res.setHeader('Content-Length', download.buffer.length);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
@@ -4980,7 +4656,7 @@ app.get(['/api/admin/media/:storageKey', '/admin/media/:storageKey', '/api/media
     res.setHeader('Content-Security-Policy', "default-src 'none'");
     res.send(download.buffer);
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -4994,35 +4670,22 @@ app.get(['/api/delivery/media/:token', '/api/delivery/media/:token/:storageKey',
     const paymentsColl = db.collection('payments');
     const mediaColl = db.collection('mediaMetadata');
 
-    // 1. Look up token
-    const tokenHash = hashSha256(token);
-    const tokenDoc = await tokensColl.findOne({
-      $or: [{ tokenHash }, { rawToken: token }, { letterId: token }],
-    });
-
-    if (!tokenDoc) {
-      return res.status(404).json({ success: false, error: 'Invalid delivery token.' });
-    }
-
-    // 2. Look up letter
-    const letter = await lettersColl.findOne({ _id: new ObjectId(tokenDoc.letterId.toString()) });
-    if (!letter) {
-      return res.status(404).json({ success: false, error: 'Letter not found.' });
-    }
+    const resolved=await resolveLetterFromToken(token,db);
+    if(!resolved)return res.status(404).json({success:false,error:'Invalid delivery token.'});
+    const {letter,tokenHash,verificationMethod}=resolved;
+    if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
 
     const nowMs = Date.now();
     const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const isDeliveredByStatus = letter.status === 'DELIVERED' || letter.status === 'OPENED' || letter.status === 'COMPLETED';
-    const isArrived = isDeliveredByStatus || (nowMs >= deliveryTimeMs);
+    const isArrived = deliveryArrived(letter,deliveryTimeMs,nowMs);
 
     if (!isArrived) {
       return res.status(403).json({ success: false, error: 'Sealed in transit. Media is locked until arrival.' });
     }
 
     // Require recipient OTP / passphrase verification before streaming private media
-    const verificationMethod = letter.recipientVerificationMethod || 'open';
     if (verificationMethod !== 'open') {
-      const isVerified = isRecipientSessionVerified(req, letter._id.toString());
+      const isVerified = isRecipientSessionVerified(req, letter._id.toString(),tokenHash);
       if (!isVerified) {
         return res.status(403).json({
           success: false,
@@ -5072,7 +4735,7 @@ app.get(['/api/delivery/media/:token', '/api/delivery/media/:token/:storageKey',
       return res.status(404).json({ success: false, error: 'Media stream not found in GridFS.' });
     }
 
-    res.setHeader('Content-Type', media.mimeType || (media.mediaType === 'VIDEO' ? 'video/webm' : 'audio/webm'));
+    res.setHeader('Content-Type', validateMediaSignature(download.buffer).detectedMime || 'application/octet-stream');
     res.setHeader('Content-Length', download.buffer.length);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
@@ -5081,7 +4744,7 @@ app.get(['/api/delivery/media/:token', '/api/delivery/media/:token/:storageKey',
     res.setHeader('Content-Security-Policy', "default-src 'none'");
     res.send(download.buffer);
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -5112,7 +4775,7 @@ app.get('/api/user/media/:storageKey', requireAuth, async (req: AuthenticatedReq
       return res.status(404).json({ success: false, error: 'Media file not found in vault.' });
     }
 
-    res.setHeader('Content-Type', media.mimeType || (media.mediaType === 'VIDEO' ? 'video/webm' : 'audio/webm'));
+    res.setHeader('Content-Type', validateMediaSignature(download.buffer).detectedMime || 'application/octet-stream');
     res.setHeader('Content-Length', download.buffer.length);
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
@@ -5121,7 +4784,7 @@ app.get('/api/user/media/:storageKey', requireAuth, async (req: AuthenticatedReq
     res.setHeader('Content-Security-Policy', "default-src 'none'");
     res.send(download.buffer);
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -5137,7 +4800,7 @@ app.get(['/api/payments', '/api/user/payments', '/payments', '/user/payments'], 
       $or: [
         { userId: userId.toString() },
         ...(ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : []),
-        ...(req.user?.email ? [{ userEmail: req.user.email.toLowerCase() }] : []),
+        ...(req.user?.emailVerified && req.user?.email ? [{ userEmail: req.user.email.toLowerCase(), userId:{$exists:false} }] : []),
       ],
     };
 
@@ -5305,7 +4968,7 @@ app.get(['/api/payments/:id', '/payments/:id'], requireAuth, async (req: Authent
       },
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -5386,7 +5049,7 @@ app.get(['/api/admin/payments', '/admin/payments'], requireAdmin, async (req: Au
           currency: p.currency || 'INR',
           paymentMethod: p.paymentMethod || 'UPI',
           upiReference: p.upiReference,
-          paymentScreenshotPath: p.paymentScreenshotId,
+          paymentScreenshotPath: readValue(p.paymentScreenshotId,`payment-receipt:${p._id}`),
           status: p.status || 'PENDING',
           adminNote: p.adminNote || null,
           verifiedBy: p.verifiedBy || null,
@@ -5468,8 +5131,9 @@ app.post(['/api/admin/payments/:id/verify', '/api/admin/payments/:id/approve', '
     const adminIdentifier = req.user!.email;
 
     // 1. Update Payment status
-    await paymentsColl.updateOne(
-      { _id: payment._id },
+    if(payment.status!=='PENDING')return res.status(409).json({success:false,error:'Payment already reviewed.'});
+    const reviewed=await paymentsColl.updateOne(
+      { _id: payment._id,status:'PENDING' },
       {
         $set: {
           status,
@@ -5482,6 +5146,7 @@ app.post(['/api/admin/payments/:id/verify', '/api/admin/payments/:id/approve', '
       }
     );
 
+    if(!reviewed.modifiedCount)return res.status(409).json({success:false,error:'Payment already reviewed.'});
     // 2. Update Media metadata status
     await mediaMetadataColl.updateMany(
       {
@@ -5641,7 +5306,7 @@ app.post(['/api/admin/payments/:id/verify', '/api/admin/payments/:id/approve', '
       } : undefined,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -5654,7 +5319,7 @@ app.get('/api/admin/audit-logs', requireAdmin, async (req: AuthenticatedRequest,
 
     res.json({ success: true, auditLogs: logs });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
 
@@ -5697,9 +5362,9 @@ app.all(['/api', '/api/*'], (req, res) => {
 
 // Global API error handler
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  console.error('[OLD-LETTERS API Error]', err);
+  console.error('[OLD-LETTERS API Error]', err?.name || 'Error');
   if (req.path.startsWith('/api')) {
-    const isProd = process.env.NODE_ENV === 'production';
+    const isProd = isProduction();
     const status = (typeof err.status === 'number' && err.status >= 400 && err.status < 600) ? err.status : 500;
     const isClientError = status < 500;
     const rawMsg = err.message || '';
@@ -5723,7 +5388,7 @@ async function startServer() {
   if (uri) {
     try {
       await setupDatabaseIndexes();
-      await seedDatabase();
+      if (testOnly()) await seedDatabase();
     } catch (seedErr) {
       console.warn('[OLD-LETTERS] Seeding notice:', seedErr);
     }

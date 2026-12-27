@@ -45,37 +45,7 @@ export default function App() {
   const [isOffline, setIsOffline] = useState<boolean>(typeof navigator !== 'undefined' ? !navigator.onLine : false);
 
   // Initialize currentUser synchronously from URL payload (post-OAuth redirect) or local cache so authenticated state is preserved across redirects/refreshes
-  const [currentUser, setCurrentUser] = useState<{
-    id: string;
-    email: string;
-    fullName: string;
-    role?: string;
-    avatarUrl?: string;
-    authProvider?: string;
-    emailVerified?: boolean;
-  } | null>(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const searchParams = new URLSearchParams(window.location.search);
-        if (searchParams.get('auth') === 'google_success') {
-          const userParam = searchParams.get('u');
-          if (userParam) {
-            const parsed = JSON.parse(decodeURIComponent(userParam));
-            if (parsed && (parsed.id || parsed.email)) {
-              try {
-                localStorage.setItem('old_letters_user', JSON.stringify(parsed));
-              } catch {}
-              return parsed;
-            }
-          }
-        }
-      }
-      const saved = localStorage.getItem('old_letters_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [currentUser, setCurrentUser] = useState<any | null>(null);
 
   const setAndPersistUser = (user: any | null) => {
     setCurrentUser(user);
@@ -94,23 +64,7 @@ export default function App() {
   const [currentView, setCurrentView] = useState<AppView>('landing');
 
   // Stored correspondence letters (real database records only; no mock letters in production)
-  const [letters, setLetters] = useState<Letter[]>(() => {
-    try {
-      const saved = localStorage.getItem('old_letters_archive');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((item: any) => {
-            const str = JSON.stringify(item).toLowerCase();
-            return !str.includes('vasantha') && !str.includes('correspondence.in') && !str.includes('lokesh') && !str.includes('hyderabad');
-          });
-        }
-      }
-    } catch {
-      // Fallback
-    }
-    return [];
-  });
+  const [letters, setLetters] = useState<Letter[]>([]);
 
   // Current active letter and metadata for recipient experience (STRICTLY null by default to prevent leakage)
   const [activeRecipientLetter, setActiveRecipientLetter] = useState<Letter | null>(null);
@@ -146,20 +100,6 @@ export default function App() {
 
   // On mount & popstate: check for routes, tokens, and sessions
   useEffect(() => {
-    // Purge any legacy demo or test drafts from storage
-    try {
-      ['old_letters_working_draft', 'old_letters_enclosure', 'old_letters_archive'].forEach((key) => {
-        const val = localStorage.getItem(key) || sessionStorage.getItem(key);
-        if (val) {
-          const l = val.toLowerCase();
-          if (l.includes('vasantha') || l.includes('correspondence.in') || l.includes('lokesh') || l.includes('hyderabad') || l.includes('mumbai')) {
-            localStorage.removeItem(key);
-            sessionStorage.removeItem(key);
-          }
-        }
-      });
-    } catch {}
-
     const handleLocationChange = () => {
       const path = window.location.pathname;
       const searchParams = new URLSearchParams(window.location.search);
@@ -207,28 +147,6 @@ export default function App() {
         setShowAuthModal(true);
         window.history.replaceState({}, document.title, window.location.pathname);
       } else if (authParam === 'google_success') {
-        // Hydrate authenticated state synchronously from safe redirect payload if available
-        const tokenParam = searchParams.get('token');
-        if (tokenParam) {
-          try {
-            localStorage.setItem('old_letters_token', tokenParam);
-            sessionStorage.setItem('old_letters_token', tokenParam);
-          } catch {}
-        }
-        const userParam = searchParams.get('u');
-        let hydratedUser: any = null;
-        if (userParam) {
-          try {
-            const parsedUser = JSON.parse(decodeURIComponent(userParam));
-            if (parsedUser && (parsedUser.id || parsedUser.email)) {
-              hydratedUser = parsedUser;
-              setAndPersistUser(parsedUser);
-            }
-          } catch {
-            // Safe fallback
-          }
-        }
-
         setAuthNotice('Signed in with Google successfully.');
         window.history.replaceState({}, document.title, window.location.pathname);
         setTimeout(() => setAuthNotice(null), 5000);
@@ -240,8 +158,8 @@ export default function App() {
             fetchLetters().then((l) => {
               if (l && l.length > 0) setLetters(l);
             });
-          } else if (hydratedUser) {
-            setAndPersistUser(hydratedUser);
+          } else {
+            setAndPersistUser(null);
           }
           setAuthChecking(false);
         }).catch(() => {
@@ -329,13 +247,8 @@ export default function App() {
             setLetters(data || []);
           }).catch(() => {});
         } else {
-          // Only clear if neither cookie nor local cache nor oauth redirect indicates active session
-          const hasLoggedInCookie = typeof document !== 'undefined' && document.cookie.includes('oldletters_logged_in=1');
-          const isGoogleSuccessUrl = typeof window !== 'undefined' && window.location.search.includes('google_success');
-          if (!hasLoggedInCookie && !isGoogleSuccessUrl) {
-            setAndPersistUser(null);
-            setLetters([]);
-          }
+          setAndPersistUser(null);
+          setLetters([]);
         }
         setAuthChecking(false);
       })
@@ -365,11 +278,7 @@ export default function App() {
   const handleLetterPosted = (newLetter: Letter) => {
     setLetters((prev) => {
       const updated = [newLetter, ...prev.filter((l) => l.id !== newLetter.id)];
-      try {
-        localStorage.setItem('old_letters_archive', JSON.stringify(updated));
-      } catch {
-        // Safe fallback
-      }
+
       return updated;
     });
   };
@@ -431,16 +340,7 @@ export default function App() {
     setComposerInitialType(type);
     setComposerInitialTemplate(templateId);
 
-    let activeUser = currentUser;
-    if (!activeUser) {
-      try {
-        const saved = localStorage.getItem('old_letters_user');
-        if (saved) activeUser = JSON.parse(saved);
-      } catch {
-        // Fallback
-      }
-    }
-
+    const activeUser=currentUser;
     if (activeUser) {
       if (!currentUser) setAndPersistUser(activeUser);
       setCurrentView('composer');
@@ -466,19 +366,8 @@ export default function App() {
 
   // Intercept archive action
   const handleOpenArchive = () => {
-    let activeUser = currentUser;
-    if (!activeUser) {
-      try {
-        const saved = localStorage.getItem('old_letters_user');
-        if (saved) activeUser = JSON.parse(saved);
-      } catch {
-        // Fallback
-      }
-    }
-
-    const hasLoggedInCookie = typeof document !== 'undefined' && document.cookie.includes('oldletters_logged_in=1');
-
-    if (activeUser || hasLoggedInCookie) {
+    const activeUser=currentUser;
+    if (activeUser) {
       setCurrentView('archive');
       return;
     }
@@ -618,7 +507,7 @@ export default function App() {
         onNavigateBureauTab={(tab) => setBureauTab(tab)}
         onOpenAdmin={() => handleNavigate('admin')}
         onLogout={() => {
-          logoutUser();
+          void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
           setAndPersistUser(null);
           setLetters(INITIAL_ARCHIVE_LETTERS);
           handleNavigate('landing');
@@ -646,7 +535,7 @@ export default function App() {
               handleOpenRecipientView(letter);
             }}
             onLogout={() => {
-              logoutUser();
+              void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
               setAndPersistUser(null);
               setLetters(INITIAL_ARCHIVE_LETTERS);
               handleNavigate('landing');
@@ -846,7 +735,7 @@ export default function App() {
         lettersCount={letters.length}
         onOpenArchive={handleOpenArchive}
         onLogout={() => {
-          logoutUser();
+          void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
           setAndPersistUser(null);
           setLetters(INITIAL_ARCHIVE_LETTERS);
           setCurrentView('landing');

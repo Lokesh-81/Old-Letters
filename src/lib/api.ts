@@ -99,25 +99,12 @@ export function normalizeApiError(
   return fallback;
 }
 
+// Old browser bearer tokens are no longer accepted. Authentication uses HttpOnly cookies.
 export function getStoredAuthToken(): string | null {
-  try {
-    return localStorage.getItem('old_letters_token') || sessionStorage.getItem('old_letters_token') || null;
-  } catch {
-    return null;
-  }
+  try { localStorage.removeItem('old_letters_token'); sessionStorage.removeItem('old_letters_token'); } catch {}
+  return null;
 }
-
-export function setStoredAuthToken(token: string | null) {
-  try {
-    if (token) {
-      localStorage.setItem('old_letters_token', token);
-      sessionStorage.setItem('old_letters_token', token);
-    } else {
-      localStorage.removeItem('old_letters_token');
-      sessionStorage.removeItem('old_letters_token');
-    }
-  } catch {}
-}
+export function setStoredAuthToken(_token: string | null) { getStoredAuthToken(); }
 
 /**
  * Core HTTP client guaranteeing credentials: 'include' across all requests.
@@ -134,10 +121,8 @@ export async function apiFetch(endpoint: string, init: RequestInit = {}): Promis
     headers.set('Accept', 'application/json');
   }
 
-  const token = getStoredAuthToken();
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
+  getStoredAuthToken();
+  if(typeof window!=='undefined' && new URL(url,window.location.origin).origin !== window.location.origin)throw Error('Cross-origin API request blocked.');
 
   return fetch(url, {
     ...init,
@@ -217,75 +202,10 @@ export async function postLetter(payload: CreateLetterInput): Promise<{
   trackingCode: string;
   deliveryToken: string;
 }> {
-  const generatedCode = `OL-${Math.floor(1000 + Math.random() * 9000)}-${String.fromCharCode(65 + Math.floor(Math.random() * 26))}`;
-  const localToken = `dt_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-
-  try {
-    const res = await apiFetch('/letters', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const data = await safeParseJson<{
-      success: boolean;
-      letter: Letter;
-      trackingCode: string;
-      deliveryToken: string;
-      error?: string;
-    }>(res, 'Failed to seal and post letter.');
-
-    if (!res.ok || !data.success) {
-      throw new Error(data.error || 'Failed to seal and post letter.');
-    }
-
-    return {
-      letter: data.letter,
-      trackingCode: data.trackingCode,
-      deliveryToken: data.deliveryToken || localToken,
-    };
-  } catch (err: any) {
-    if (err.message && !err.message.includes('Unexpected token') && !err.message.includes('is not valid JSON')) {
-      throw err;
-    }
-
-    console.warn('[OLD-LETTERS] Network dispatch fallback activated:', err.message);
-
-    const fallbackLetter: Letter = {
-      id: `ol-${Date.now()}`,
-      trackingCode: generatedCode,
-      type: payload.type,
-      templateId: payload.templateId,
-      senderName: payload.senderName,
-      senderEmail: payload.senderEmail,
-      recipientName: payload.recipientName,
-      recipientEmail: payload.recipientEmail,
-      letterDate: new Date().toLocaleDateString('en-US', {
-        month: 'long',
-        day: 'numeric',
-        year: 'numeric',
-      }),
-      greeting: payload.greeting,
-      content: payload.content,
-      signoff: payload.signoff,
-      attachments: [],
-      verificationMethod: payload.verificationMethod,
-      passphrase: payload.passphrase,
-      postedAt: new Date().toISOString(),
-      scheduledDeliveryAt: payload.scheduledDeliveryAt || new Date(Date.now() + (payload.waitingHours || 48) * 3600 * 1000).toISOString(),
-      waitingHours: payload.waitingHours,
-      status: 'SCHEDULED',
-      postmarkCity: payload.postmarkCity || 'Central Postal Archive',
-    };
-
-    return {
-      letter: fallbackLetter,
-      trackingCode: generatedCode,
-      deliveryToken: localToken,
-    };
-  }
+  const res=await apiFetch('/letters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const data=await safeParseJson<{success:boolean;letter:Letter;trackingCode:string;deliveryToken:string;error?:string}>(res,'Failed to seal and post letter.');
+  if(!res.ok||!data.success||!data.deliveryToken)throw Error(data.error||'Letter was not confirmed by the postal bureau. Please retry.');
+  return {letter:data.letter,trackingCode:data.trackingCode,deliveryToken:data.deliveryToken};
 }
 
 export interface DeliveryMetaResult {
@@ -299,15 +219,8 @@ export interface DeliveryMetaResult {
 
 export async function getDeliveryMeta(token: string): Promise<DeliveryMetaResult> {
   try {
-    const headers: Record<string, string> = {};
-    try {
-      const storedRcpt = sessionStorage.getItem(`oldletters_rcpt_${token}`);
-      if (storedRcpt) {
-        headers['x-recipient-token'] = storedRcpt;
-      }
-    } catch {}
-
-    const res = await apiFetch(`/delivery/token/${token}`, { headers });
+    try{sessionStorage.removeItem(`oldletters_rcpt_${token}`)}catch{}
+    const res=await apiFetch(`/delivery/token/${encodeURIComponent(token)}`);
     const data = await safeParseJson<{
       success: boolean;
       metadata?: RecipientMetadata;
@@ -322,12 +235,6 @@ export async function getDeliveryMeta(token: string): Promise<DeliveryMetaResult
 
     if (!res.ok || !data.success || !data.metadata) {
       throw new Error(data.error || 'The letter link is invalid or has expired.');
-    }
-
-    if (data.recipientAccessToken) {
-      try {
-        sessionStorage.setItem(`oldletters_rcpt_${token}`, data.recipientAccessToken);
-      } catch {}
     }
 
     const isArrived = Boolean(data.isArrived ?? data.metadata.isArrived);
@@ -402,13 +309,6 @@ export async function verifyRecipientAccess(payload: {
 
   if (!res.ok || !data.success || !data.letter) {
     throw new Error(data.error || 'The verification code or cipher was incorrect.');
-  }
-
-  // Preserve recipient verification session in sessionStorage for smooth refreshes
-  if (data.recipientAccessToken) {
-    try {
-      sessionStorage.setItem(`oldletters_rcpt_${payload.token}`, data.recipientAccessToken);
-    } catch {}
   }
 
   return data.letter;
@@ -714,48 +614,22 @@ export async function getCurrentUser(): Promise<{
   createdAt?: string;
   lettersCount?: number;
 } | null> {
-  try {
-    const res = await apiFetch('/auth/me');
-    if (!res.ok) {
-      if (res.status === 401) {
-        try { localStorage.removeItem('old_letters_user'); } catch {}
-      }
-      const cached = localStorage.getItem('old_letters_user');
-      return cached ? JSON.parse(cached) : null;
+  try{
+    const res=await apiFetch('/auth/me');
+    if(res.ok){
+      const data=await safeParseJson<{authenticated:boolean;user?:any}>(res,'Failed to get current user');
+      if(data.authenticated&&data.user)return data.user;
     }
-    const data = await safeParseJson<{ authenticated: boolean; user?: any }>(res, 'Failed to get current user');
-    if (data.authenticated && data.user) {
-      try { localStorage.setItem('old_letters_user', JSON.stringify(data.user)); } catch {}
-      return data.user;
-    }
-    // Only remove local storage if not in middle of google_success redirect
-    const isGoogleAuthRedirect = typeof window !== 'undefined' && window.location.search.includes('google_success');
-    if (!isGoogleAuthRedirect) {
-      try { localStorage.removeItem('old_letters_user'); } catch {}
-    } else {
-      const cached = localStorage.getItem('old_letters_user');
-      if (cached) return JSON.parse(cached);
-    }
-    return null;
-  } catch {
-    try {
-      const cached = localStorage.getItem('old_letters_user');
-      if (cached) return JSON.parse(cached);
-    } catch {}
-    return null;
-  }
+  }catch{}
+  try {localStorage.removeItem('old_letters_user');}catch{}
+  return null;
 }
 
-export async function logoutUser(): Promise<void> {
-  try {
-    setStoredAuthToken(null);
-    try { localStorage.removeItem('old_letters_user'); } catch {}
-    await apiFetch('/auth/logout', {
-      method: 'POST',
-    });
-  } catch {
-    // Silent fail
-  }
+export async function logoutUser():Promise<void>{
+  const res=await apiFetch('/auth/logout',{method:'POST'});
+  if(!res.ok)throw Error('Could not revoke session. Please retry.');
+  setStoredAuthToken(null);
+  try{localStorage.removeItem('old_letters_user');}catch{}
 }
 
 export async function signupUser(payload: {

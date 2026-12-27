@@ -13,7 +13,7 @@ jobs:
       - name: Trigger Canonical Scheduler Endpoint
         run: |
           echo "Pinging OLD-LETTERS delivery scheduler..."
-          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X GET \
+          RESPONSE=$(curl --silent --show-error --max-time 60 -w "\nHTTP_STATUS:%{http_code}" -X GET \
             "https://oldletters.vercel.app/api/scheduler/tick" \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
           
@@ -21,9 +21,9 @@ jobs:
           HTTP_STATUS=$(echo "$RESPONSE" | tail -n1 | cut -d':' -f2)
           
           echo "Status: $HTTP_STATUS"
-          echo "Response: $BODY"
+          # Do not log response containing correspondence identifiers.
           
-          if [ "$HTTP_STATUS" -ne 200 ] && [ "$HTTP_STATUS" -ne 401 ]; then
+          if [ "$HTTP_STATUS" -ne 200 ]; then
             echo "Unexpected status code $HTTP_STATUS"
             exit 1
           fi

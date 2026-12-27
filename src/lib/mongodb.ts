@@ -1,3 +1,5 @@
+import { encryptionWritesEnabled, sealBytes, openBytes } from './private-data';
+import { isProduction, keyedDigest } from './server-security';
 import { MongoClient, Db, ObjectId, GridFSBucket, Document } from 'mongodb';
 
 export { ObjectId };
@@ -429,9 +431,23 @@ export async function getMongoClient(): Promise<MongoClient> {
  * Returns active MongoDB database instance strictly connected to MongoDB Atlas.
  * No in-memory fallbacks or mock data permitted.
  */
+let securityIndexSetup: Promise<void> | undefined;
 export async function getDb(dbName?: string): Promise<Db> {
   const client = await getMongoClient();
-  return client.db(dbName || process.env.MONGODB_DB_NAME || 'oldletters');
+  const db = client.db(dbName || process.env.MONGODB_DB_NAME || 'oldletters');
+  // Serverless invocations skip standalone startup; establish only new security
+  // indexes, without touching existing letter or account records.
+  if (isProduction() && !dbName && !securityIndexSetup) {
+    securityIndexSetup = Promise.all([
+      db.collection('userSessions').createIndex({sid:1},{unique:true}),
+      db.collection('userSessions').createIndex({userId:1}),
+      db.collection('userSessions').createIndex({expiresAt:1},{expireAfterSeconds:0}),
+      db.collection('otpChallenges').createIndex({expiresAt:1},{expireAfterSeconds:0}),
+      db.collection('rateLimitsV2').createIndex({expiresAt:1},{expireAfterSeconds:0}),
+    ]).then(()=>undefined).catch(()=>{console.warn('[OLD-LETTERS] Security index setup failed; check database privileges.');securityIndexSetup=undefined;});
+  }
+  if (securityIndexSetup) await securityIndexSetup;
+  return db;
 }
 
 // Typed collection getter
@@ -455,12 +471,14 @@ export async function uploadGridFSBuffer(
   metadata: any = {}
 ): Promise<{ fileId: ObjectId; filename: string }> {
   const bucket = await getGridFSBucket(bucketName);
+  const encrypted=encryptionWritesEnabled();
+  const payload=encrypted?Buffer.from(sealBytes(buffer,`gridfs:${bucketName}:${filename}`),'utf8'):buffer;
   return new Promise((resolve, reject) => {
-    const uploadStream = bucket.openUploadStream(filename, { metadata });
+    const uploadStream = bucket.openUploadStream(filename, { metadata:{...metadata,encrypted} });
     const fileId = uploadStream.id as ObjectId;
     uploadStream.on('error', reject);
     uploadStream.on('finish', () => resolve({ fileId, filename }));
-    uploadStream.end(buffer);
+    uploadStream.end(payload);
   });
 }
 
@@ -471,11 +489,20 @@ export async function downloadGridFSBuffer(
   const bucket = await getGridFSBucket(bucketName);
   try {
     const id = ObjectId.isValid(fileId.toString()) ? new ObjectId(fileId.toString()) : (fileId as any);
+    const db=await getDb();
+    const file=await db.collection(bucketName+'.files').findOne({_id:id});
+    if(!file)return null;
     const downloadStream = bucket.openDownloadStream(id);
     const chunks: Buffer[] = [];
     return new Promise((resolve, reject) => {
       downloadStream.on('data', (c) => chunks.push(Buffer.from(c)));
-      downloadStream.on('end', () => resolve({ buffer: Buffer.concat(chunks) }));
+      downloadStream.on('end', () => {
+        try{
+          const raw=Buffer.concat(chunks);
+          const buffer=file.metadata?.encrypted?openBytes(raw.toString('utf8'),`gridfs:${bucketName}:${file.filename}`):raw;
+          resolve({buffer,filename:file.filename,contentType:file.metadata?.mimeType});
+        }catch(err){reject(err);}
+      });
       downloadStream.on('error', (err: any) => {
         if (err.message?.includes('FileNotFound') || err.code === 'ENOENT') {
           resolve(null);
@@ -525,6 +552,10 @@ export async function setupDatabaseIndexes(): Promise<void> {
     await deliveryTokens.createIndex({ tokenHash: 1 }, { unique: true, sparse: true });
     await deliveryTokens.createIndex({ expiresAt: 1 });
 
+    await db.collection('userSessions').createIndex({sid:1},{unique:true});
+    await db.collection('userSessions').createIndex({userId:1});
+    await db.collection('userSessions').createIndex({expiresAt:1},{expireAfterSeconds:0});
+    await db.collection('otpChallenges').createIndex({expiresAt:1},{expireAfterSeconds:0});
     // 4. otpCodes indexes
     const otpCodes = db.collection('otpCodes');
     await otpCodes.createIndex({ email: 1 });
@@ -539,6 +570,7 @@ export async function setupDatabaseIndexes(): Promise<void> {
     await payments.createIndex({ utr: 1 }, { unique: true, sparse: true });
 
     // 6. rateLimits indexes with TTL auto-expiration
+    await db.collection('rateLimitsV2').createIndex({expiresAt:1},{expireAfterSeconds:0});
     const rateLimits = db.collection('rateLimits');
     await rateLimits.createIndex({ key: 1 }, { unique: true });
     await rateLimits.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
@@ -589,64 +621,20 @@ export async function consumeDistributedRateLimit(
   limit: number,
   windowMs: number
 ): Promise<RateLimitStatus> {
-  const now = Date.now();
-  const resetDate = new Date(now + windowMs);
-
+  const now=Date.now();
+  const windowStart=Math.floor(now/windowMs)*windowMs;
+  const resetDate=new Date(windowStart+windowMs);
+  const bucketResetSeconds=Math.max(1,Math.ceil((resetDate.getTime()-now)/1000));
   try {
-    const db = await getDb();
-    const rateLimitsColl = db.collection('rateLimits');
-
-    // Atomic findOneAndUpdate with upsert
-    const res = await rateLimitsColl.findOneAndUpdate(
-      { key },
-      {
-        $inc: { count: 1 },
-        $setOnInsert: {
-          firstSeen: new Date(now),
-          expiresAt: resetDate,
-        },
-      },
-      {
-        upsert: true,
-        returnDocument: 'after',
-      }
-    );
-
-    const doc: any = res?.value || res;
-    if (doc) {
-      const count = doc.count || 1;
-      const docExpiresAt = doc.expiresAt instanceof Date ? doc.expiresAt.getTime() : (now + windowMs);
-
-      // If document expired before TTL purged it, reset bucket
-      if (docExpiresAt < now) {
-        await rateLimitsColl.updateOne(
-          { key },
-          { $set: { count: 1, expiresAt: resetDate, firstSeen: new Date(now) } }
-        );
-        return {
-          allowed: true,
-          limit,
-          remaining: limit - 1,
-          resetSeconds: Math.ceil(windowMs / 1000),
-          retryAfterSeconds: 0,
-        };
-      }
-
-      const remaining = Math.max(0, limit - count);
-      const resetSeconds = Math.max(1, Math.ceil((docExpiresAt - now) / 1000));
-      const allowed = count <= limit;
-
-      return {
-        allowed,
-        limit,
-        remaining,
-        resetSeconds,
-        retryAfterSeconds: allowed ? 0 : resetSeconds,
-      };
+    const db=await getDb();
+    const id=keyedDigest('rate-limit',key+':'+windowStart);
+    const doc=await db.collection('rateLimitsV2').findOneAndUpdate({_id:id as any},{$inc:{count:1},$setOnInsert:{expiresAt:resetDate}},{upsert:true,returnDocument:'after'});
+    if(doc){
+      const count=doc.count as number;
+      return {allowed:count<=limit,limit,remaining:Math.max(0,limit-count),resetSeconds:bucketResetSeconds,retryAfterSeconds:count>limit?bucketResetSeconds:0};
     }
-  } catch (err) {
-    // Fall back to in-memory store
-  }
+  }catch {}
+  if(isProduction())return {allowed:false,limit,remaining:0,resetSeconds:bucketResetSeconds,retryAfterSeconds:bucketResetSeconds};
 
   // Fallback in-memory rate limiting
   const rec = inMemoryRateLimits.get(key);

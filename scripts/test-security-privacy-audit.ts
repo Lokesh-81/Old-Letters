@@ -89,8 +89,8 @@ async function runSecurityPrivacySuite() {
 
   // Valid HTTPS external URL
   assert(
-    'Valid HTTPS screenshot URL is accepted',
-    validateScreenshotUrl('https://example.com/receipt.jpg').valid
+    'External HTTPS screenshot URL is rejected',
+    !validateScreenshotUrl('https://example.com/receipt.jpg').valid
   );
 
   // Valid base64 PNG data URL

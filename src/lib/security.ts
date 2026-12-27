@@ -105,45 +105,14 @@ export function validateMediaSignature(buffer: Buffer): { valid: boolean; detect
   };
 }
 
-// SSRF prevention & screenshot validation
+// Receipt uploads must be inline raster images, never remote tracking URLs.
 export function validateScreenshotUrl(urlStr: string | null | undefined): { valid: boolean; error?: string } {
   if (!urlStr || !urlStr.trim()) return { valid: true };
-  const str = urlStr.trim();
-  // If base64 data URL
-  if (str.startsWith('data:')) {
-    if (str.startsWith('data:image/svg') || str.includes('svg+xml')) {
-      return { valid: false, error: 'SVG screenshots are strictly prohibited.' };
-    }
-    if (!str.startsWith('data:image/png;') && !str.startsWith('data:image/jpeg;') && !str.startsWith('data:image/webp;')) {
-      return { valid: false, error: 'Only PNG, JPEG, and WebP image attachments are supported.' };
-    }
-    if (str.length > 20 * 1024 * 1024) {
-      return { valid: false, error: 'Payment screenshot image exceeds 15 MB limit.' };
-    }
-    return { valid: true };
-  }
-  // If external URL
-  try {
-    const parsed = new URL(str);
-    if (parsed.protocol !== 'https:') {
-      return { valid: false, error: 'Only secure HTTPS screenshot URLs are allowed.' };
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '169.254.169.254' ||
-      host.endsWith('.internal') ||
-      host.endsWith('.local') ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return { valid: false, error: 'Private and internal network URLs are prohibited.' };
-    }
-    return { valid: true };
-  } catch {
-    return { valid: false, error: 'Invalid screenshot URL format.' };
-  }
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(urlStr.trim());
+  if (!match || match[2].length % 4 !== 0) return {valid:false,error:'Upload a PNG, JPEG, or WebP receipt. Remote URLs are not allowed.'};
+  if (match[2].length > 20 * 1024 * 1024) return {valid:false,error:'Payment screenshot image exceeds 15 MB limit.'};
+  const buffer=Buffer.from(match[2],'base64');
+  const actual=validateMediaSignature(buffer);
+  if (!actual.valid || actual.detectedMime !== match[1]) return {valid:false,error:'Receipt image does not match the provided file type.'};
+  return {valid:true};
 }
