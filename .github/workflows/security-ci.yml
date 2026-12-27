@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   verify:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     services:
       mongodb:
@@ -31,6 +32,7 @@ jobs:
       - run: npm test
       - run: npm audit --audit-level=high --omit=dev
   codeql:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     permissions:
       contents: read

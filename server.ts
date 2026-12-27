@@ -66,7 +66,8 @@ import { seedDatabase } from './scripts/seed';
 import { ADMIN_EMAILS, isAdminEmail, isUserAdminRole } from './src/lib/admin';
 import { getClientIp, validateMediaSignature, validateScreenshotUrl } from './src/lib/security';
 import { sessionKey, signUserSession, verifyUserSession, signRecipientSession, verifyRecipientSession, secureEqual, keyedDigest, otpDigest, otpMatches, allowedOrigin, deliveryArrived, requiredVerification, parseCanonicalDelivery, paymentPrice, testOnly, isProduction } from './src/lib/server-security';
-import { protectLetterFields, readLetterFields, protectDeliveryToken, readDeliveryToken, encryptionReady,encryptionWritesEnabled,protectValue,readValue } from './src/lib/private-data';
+import { dispatchWithRetry } from './src/lib/mail-outbox';
+import { protectLetterFields, readLetterFields, protectDeliveryToken, readDeliveryToken, encryptionReady,encryptionWritesEnabled,encryptionConfigurationStatus,protectValue,readValue } from './src/lib/private-data';
 
 dotenv.config();
 
@@ -577,7 +578,7 @@ app.get('/api/health', async (req, res) => {
     emailConfigured: isEmailConfigured(),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     database: 'MongoDB Atlas Protocol',
-    security: { encryptionConfigured: (()=>{try{return encryptionReady()}catch{return false}})(), encryptionWritesEnabled: (()=>{try{return encryptionWritesEnabled()}catch{return false}})(), sessionConfigured: (()=>{try{sessionKey();return true}catch{return false}})() },
+    security: { encryptionStatus: encryptionConfigurationStatus(), encryptionConfigured: (()=>{try{return encryptionReady()}catch{return false}})(), encryptionWritesEnabled: (()=>{try{return encryptionWritesEnabled()}catch{return false}})(), sessionConfigured: (()=>{try{sessionKey();return true}catch{return false}})() },
   });
 });
 
@@ -687,7 +688,7 @@ app.post(['/api/newsletter/subscribe', '/api/subscribe'], async (req, res) => {
         alreadySubscribed: false,
         resubscribed: true,
         message: 'Welcome back! Your subscription to OLD-LETTERS dispatches has been restored.',
-        ...(process.env.NODE_ENV !== 'production' ? { devUnsubscribeToken: unsubscribeToken } : {}),
+        ...(testOnly() ? { devUnsubscribeToken: unsubscribeToken } : {}),
       });
     }
 
@@ -713,7 +714,7 @@ app.post(['/api/newsletter/subscribe', '/api/subscribe'], async (req, res) => {
       success: true,
       alreadySubscribed: false,
       message: 'Welcome to OLD-LETTERS. You are now subscribed to our dispatches.',
-      ...(process.env.NODE_ENV !== 'production' ? { devUnsubscribeToken: unsubscribeToken } : {}),
+      ...(testOnly() ? { devUnsubscribeToken: unsubscribeToken } : {}),
     });
   } catch (err: any) {
     console.error('[Newsletter] Subscription error:', err);
@@ -836,9 +837,10 @@ app.get(['/api/newsletter/unsubscribe', '/api/unsubscribe'], async (req, res) =>
   }
 });
 
-// 4. Newsletter Subscription Status (Public read check)
-app.get('/api/newsletter/status', async (req, res) => {
+// 4. Newsletter Subscription Status (verified owner only)
+app.get('/api/newsletter/status', async (req: AuthenticatedRequest, res) => {
   const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+  if (!testOnly() && (!req.user?.emailVerified || req.user.email?.toLowerCase()!==email))return res.status(403).json({error:'Subscription status is private.'});
   if (!email) {
     return res.status(400).json({ error: 'Email parameter required.' });
   }
@@ -3631,332 +3633,96 @@ export async function runDeliveryScheduler(db: any) {
     ],
   }).toArray();
 
-  for (const letter of activeScheduledLetters) {
-    const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const postedAt = new Date(letter.postedAt || letter.createdAt);
-    const elapsedMs = now.getTime() - postedAt.getTime();
-    const msUntilArrival = deliveryTimeMs - now.getTime();
-
-    // ----------------------------------------------------
-    // EMAIL 3 — FIRST DAY / WAITING UPDATE (T+24h)
-    // ----------------------------------------------------
-    if (elapsedMs >= 24 * 3600 * 1000 && now.getTime() < deliveryTimeMs) {
-      const alreadySentHalfway = await eventsColl.findOne({
-        letterId: letter._id,
-        eventType: 'HALFWAY_EMAIL_SENT',
-      });
-
-      if (!alreadySentHalfway) {
-        // Atomic duplicate protection: insert event before dispatching to prevent duplicate emails from concurrent ticks
-        try {
-          await eventsColl.insertOne({
-            _id: new ObjectId(),
-            letterId: letter._id,
-            eventType: 'HALFWAY_EMAIL_SENT',
-            createdAt: now,
-          });
-        } catch {
-          continue;
-        }
-
-        const recipient = await recipientsColl.findOne({ letterId: letter._id });
-        const senderEmail = (letter.senderEmail || '').toLowerCase();
-        const senderName = letter.senderName || 'Correspondent';
-        const recipientEmail = (recipient?.email || letter.recipientEmail || '').toLowerCase();
-        const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
-
-        const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
-        const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
-        const archiveUrl = `${APP_URL}/archive`;
-
-        const scheduledArrivalFormatted = deliveryDate.toLocaleString('en-US', {
-          month: 'long',
-          day: 'numeric',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          timeZoneName: 'short',
-        });
-
-        if (senderEmail) {
-          try {
-            const senderRes = await sendHalfwaySenderEmail({
-              senderEmail,
-              senderName,
-              recipientName,
-              trackingCode: letter.trackingCode,
-              scheduledArrivalFormatted,
-              archiveUrl,
-            });
-
-            logEmailDispatch({
-              type: 'SENDER_WAITING_UPDATE',
-              to: senderEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: senderRes.success ? 'SENT' : 'FAILED',
-              error: senderRes.error,
-            });
-          } catch (err: any) {
-            logEmailDispatch({
-              type: 'SENDER_WAITING_UPDATE',
-              to: senderEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: 'FAILED',
-              error: err.message,
-            });
-          }
-        }
-
-        if (recipientEmail) {
-          try {
-            const rcptRes = await sendHalfwayRecipientEmail({
-              recipientEmail,
-              recipientName,
-              trackingCode: letter.trackingCode,
-              scheduledArrivalFormatted,
-              recipientUrl,
-            });
-
-            logEmailDispatch({
-              type: 'RECIPIENT_WAITING_UPDATE',
-              to: recipientEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: rcptRes.success ? 'SENT' : 'FAILED',
-              error: rcptRes.error,
-            });
-          } catch {}
-        }
-
-        processed.halfwayCount++;
-      }
-    }
-
-    // ----------------------------------------------------
-    // EMAIL 4 — 47.5 HOURS / 30 MINUTES BEFORE ARRIVAL (Pre-arrival OTP)
-    // ----------------------------------------------------
-    if (msUntilArrival <= 30 * 60 * 1000 && now.getTime() < deliveryTimeMs) {
-      const alreadySentPreArrival = await eventsColl.findOne({
-        letterId: letter._id,
-        eventType: 'PRE_ARRIVAL_NOTICE_SENT',
-      });
-
-      if (!alreadySentPreArrival) {
-        // Atomic duplicate protection: record pre-arrival event before sending email to prevent duplicate dispatches
-        try {
-          await eventsColl.insertOne({
-            _id: new ObjectId(),
-            letterId: letter._id,
-            eventType: 'PRE_ARRIVAL_NOTICE_SENT',
-            createdAt: now,
-          });
-        } catch {
-          continue;
-        }
-
-        const recipient = await recipientsColl.findOne({ letterId: letter._id });
-        const recipientEmail = (recipient?.email || letter.recipientEmail || '').toLowerCase();
-        const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
-
-        const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
-        const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
-
-        const scheduledArrivalFormatted = deliveryDate.toLocaleString('en-US', {
-          month: 'long',
-          day: 'numeric',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          timeZoneName: 'short',
-        });
-
-        if (recipientEmail) {
-          if (letter.recipientVerificationMethod === 'otp') {
-            const otpCode=await issueOtp(db,'delivery',letter._id.toString(),recipientEmail,new Date(deliveryDate.getTime() + 60 * 60 * 1000),letter._id);
-
-            try {
-              const otpRes = await sendPreArrivalOtpRecipientEmail({
-                recipientEmail,
-                recipientName,
-                trackingCode: letter.trackingCode,
-                otpCode,
-                scheduledArrivalFormatted,
-                recipientUrl,
-              });
-
-              logEmailDispatch({
-                type: 'RECIPIENT_PRE_ARRIVAL_OTP',
-                to: recipientEmail,
-                letterId: letter._id.toString(),
-                dispatchRef: letter.trackingCode,
-                status: otpRes.success ? 'SENT' : 'FAILED',
-                error: otpRes.error,
-              });
-            } catch (err: any) {
-              logEmailDispatch({
-                type: 'RECIPIENT_PRE_ARRIVAL_OTP',
-                to: recipientEmail,
-                letterId: letter._id.toString(),
-                dispatchRef: letter.trackingCode,
-                status: 'FAILED',
-                error: err.message,
-              });
-            }
-          }
-
-          processed.preArrivalCount++;
-        }
-      }
-    }
+  async function recordEvent(letterId:any,eventType:string) {
+    try{await eventsColl.updateOne({letterId,eventType},{$setOnInsert:{letterId,eventType,createdAt:new Date()}},{upsert:true});}
+    catch(err:any){if(err?.code!==11000)throw err;}
   }
 
-  // ----------------------------------------------------
-  // EMAIL 5 — EXACT ARRIVAL (Arrival / Opening Eligible)
-  // ----------------------------------------------------
-  // Query due records in MongoDB instead of loading every active letter and
-  // filtering the full collection in application memory.
-  const candidateScheduledLetters = await lettersColl.find({
-    status: { $in: ['SCHEDULED', 'IN TRANSIT', 'IN_TRANSIT'] },
-    $or: [
-      { deliveryDate: { $lte: now } },
-      {
-        deliveryDate: { $exists: false },
-        scheduledDeliveryAt: { $lte: now },
-      },
-      {
-        deliveryDate: { $exists: false },
-        scheduledDeliveryAt: { $exists: false },
-        createdAt: { $lte: now },
-      },
-    ],
+  async function recipientContext(letter:any){
+    const recipient=await recipientsColl.findOne({letterId:{$in:[letter._id,letter._id.toString()]}});
+    const token=await tokensColl.findOne({letterId:{$in:[letter._id,letter._id.toString()]},revoked:{$ne:true},$or:[{expiresAt:{$gt:new Date()}},{expiresAt:null},{expiresAt:{$exists:false}}]});
+    // Never manufacture a replacement for a revoked/expired link.
+    const previousToken=token||await tokensColl.findOne({letterId:{$in:[letter._id,letter._id.toString()]}});
+    const raw=token?readDeliveryToken(token):!previousToken?letter.trackingCode:null;
+    return {
+      recipientEmail:(recipient?.email||letter.recipientEmail||'').toLowerCase(),
+      recipientName:recipient?.displayName||letter.recipientName||'Recipient',
+      recipientUrl:raw?`${APP_URL}/letter/${encodeURIComponent(raw)}`:null
+    };
+  }
+  const formatDate=(d:Date)=>d.toLocaleString('en-US',{month:'long',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+
+  for(const letter of activeScheduledLetters){
+    try{
+      const {date:deliveryDate,ms:deliveryTimeMs}=resolveDeliveryDate(letter);
+      if(!Number.isFinite(deliveryTimeMs)||now.getTime()>=deliveryTimeMs)continue;
+      const postedAt=new Date(letter.postedAt||letter.createdAt);
+      if(!await lettersColl.findOne({_id:letter._id,status:'SCHEDULED'}))continue;
+      const rcpt=await recipientContext(letter);
+      const scheduledArrivalFormatted=formatDate(deliveryDate);
+      const trackingCode=letter.trackingCode;
+      const letterId=letter._id.toString();
+      const senderEmail=(letter.senderEmail||'').toLowerCase();
+
+      // Preserve historical event markers; do not retroactively resend old notifications.
+      if(+now-+postedAt>=24*3600000&&!await eventsColl.findOne({letterId:letter._id,eventType:'HALFWAY_EMAIL_SENT'})){
+        const senderState=senderEmail?await dispatchWithRetry(db,letterId,'halfway-sender',deliveryDate,
+          ()=>sendHalfwaySenderEmail({senderEmail,senderName:letter.senderName||'Correspondent',recipientName:rcpt.recipientName,trackingCode,scheduledArrivalFormatted,archiveUrl:`${APP_URL}/archive`}),now):'sent';
+        const recipientState=rcpt.recipientEmail&&rcpt.recipientUrl?await dispatchWithRetry(db,letterId,'halfway-recipient',deliveryDate,
+          ()=>sendHalfwayRecipientEmail({recipientEmail:rcpt.recipientEmail,recipientName:rcpt.recipientName,trackingCode,scheduledArrivalFormatted,recipientUrl:rcpt.recipientUrl!}),now):'sent';
+        if(senderState==='sent'&&recipientState==='sent'){
+          await recordEvent(letter._id,'HALFWAY_EMAIL_SENT');processed.halfwayCount++;
+        }
+      }
+
+      if(deliveryTimeMs-now.getTime()<=30*60000&&letter.recipientVerificationMethod==='otp'&&rcpt.recipientEmail&&rcpt.recipientUrl&&
+        !await eventsColl.findOne({letterId:letter._id,eventType:'PRE_ARRIVAL_NOTICE_SENT'})){
+        const state=await dispatchWithRetry(db,letterId,'pre-arrival',deliveryDate,async()=>{
+          const otpCode=await issueOtp(db,'delivery',letterId,rcpt.recipientEmail,new Date(deliveryTimeMs+3600000),letter._id);
+          return sendPreArrivalOtpRecipientEmail({recipientEmail:rcpt.recipientEmail,recipientName:rcpt.recipientName,trackingCode,otpCode,scheduledArrivalFormatted,recipientUrl:rcpt.recipientUrl!});
+        },now);
+        if(state==='sent'){await recordEvent(letter._id,'PRE_ARRIVAL_NOTICE_SENT');processed.preArrivalCount++;}
+      }
+    }catch{console.warn('[OLD-LETTERS Scheduler] Scheduled message attempt deferred.');}
+  }
+
+  // Atomically mark arrivals and persist notification intent with the same update.
+  // A retry works even after a process restarts or the recipient opens the letter.
+  const candidateScheduledLetters=await lettersColl.find({
+    status:{$in:['SCHEDULED','IN TRANSIT','IN_TRANSIT']},
+    $or:[{deliveryDate:{$lte:now}},{deliveryDate:{$exists:false},scheduledDeliveryAt:{$lte:now}},
+      {deliveryDate:{$exists:false},scheduledDeliveryAt:{$exists:false},createdAt:{$lte:now}}]
   }).toArray();
-
-  const dueLetters = candidateScheduledLetters.filter((letter: any) => {
-    const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    return now.getTime() >= deliveryTimeMs;
-  });
-
-  for (const letter of dueLetters) {
-    const updated = await lettersColl.findOneAndUpdate(
-      { _id: letter._id, status: { $in: ['SCHEDULED', 'IN TRANSIT', 'IN_TRANSIT'] } },
-      {
-        $set: {
-          status: 'DELIVERED',
-          deliveredAt: now,
-          updatedAt: now,
-        },
-      }
-    );
-
-    if (!updated) continue;
-
-    await eventsColl.insertOne({
-      _id: new ObjectId(),
-      letterId: letter._id,
-      eventType: 'LETTER_DELIVERED',
-      createdAt: now,
-    });
-
-    const recipient = await recipientsColl.findOne({ letterId: letter._id });
-    const recipientEmail = (recipient?.email || letter.recipientEmail || '').toLowerCase();
-    const recipientName = recipient?.displayName || letter.recipientName || 'Recipient';
-
-    const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-    let tokenStr = readDeliveryToken(tokenDoc);
-    if (!tokenStr) {
-      tokenStr = crypto.randomBytes(32).toString('hex');
-      const tokenHash = hashSha256(tokenStr);
-      await tokensColl.insertOne({
-        _id: new ObjectId(),
-        letterId: letter._id,
-        tokenHash,
-        rawToken: protectDeliveryToken(tokenStr,letter._id.toString()),
-        expiresAt: new Date(now.getTime() + 30 * 24 * 3600 * 1000),
-        createdAt: now,
-      });
+  for(const letter of candidateScheduledLetters){
+    if(!deliveryArrived(letter,resolveDeliveryDate(letter).ms,+now))continue;
+    const updated=await lettersColl.updateOne({_id:letter._id,status:{$in:['SCHEDULED','IN TRANSIT','IN_TRANSIT']}},
+      {$set:{status:'DELIVERED',deliveredAt:now,updatedAt:now,arrivalDispatchPending:true,arrivalDispatchExpiresAt:new Date(+now+7*86400000)}});
+    if(updated.modifiedCount===1){
+      processed.deliveredCount++;processed.deliveredLetters.push({id:letter._id.toString()});
+      try{await recordEvent(letter._id,'LETTER_DELIVERED');}catch{console.warn('[OLD-LETTERS Scheduler] Delivery event recording deferred.');}
     }
-
-    const deliveryUrl = `${APP_URL}/letter/${tokenStr}`;
-    const arrivalFormatted = now.toLocaleString('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZoneName: 'short',
-    });
-
-    if (recipientEmail) {
-      if (letter.recipientVerificationMethod === 'otp') {
-        const existingOtp = await db.collection('otpChallenges').findOne({
-          purpose:'delivery',identifier:letter._id.toString(),
-          used: false,
-          expiresAt: { $gte: now },
-        });
-        // The arrival notification does not contain a code; the recipient can request a fresh one on arrival.
-        // Preserve any already-dispatched pre-arrival challenge.
+  }
+  // Only new delivery intents are retried. Historical deliveries are not replayed.
+  const pending=await lettersColl.find({arrivalDispatchPending:true,arrivalDispatchExpiresAt:{$gt:now},status:{$in:['DELIVERED','OPENED','COMPLETED']}}).limit(50).toArray();
+  for(const letter of pending){
+    try{
+      const rcpt=await recipientContext(letter);
+      const original=await eventsColl.findOne({letterId:letter._id,eventType:'RECIPIENT_ARRIVAL_EMAIL_SENT'});
+      if(original||!rcpt.recipientEmail||!rcpt.recipientUrl){
+        await lettersColl.updateOne({_id:letter._id},{$set:{arrivalDispatchPending:false,arrivalDispatchStatus:original?'sent':'unavailable'}});
+        continue;
       }
-
-      const hasApprovedMedia = Boolean(
-        letter.hasMediaAttachment &&
-        (letter.mediaStatus === 'APPROVED' || letter.personalMessage?.mediaStatus === 'APPROVED')
-      );
-      const enclosureMediaType = letter.mediaType || letter.personalMessage?.type || (letter.personalMessage?.mediaType);
-
-      try {
-        const arrivalRes = await sendArrivalRecipientEmail({
-          recipientEmail,
-          recipientName,
-          trackingCode: letter.trackingCode,
-          arrivalFormatted,
-          recipientUrl: deliveryUrl,
-          requiresOtp: letter.recipientVerificationMethod === 'otp',
-          hasApprovedMedia,
-          mediaType: enclosureMediaType === 'VIDEO' ? 'VIDEO' : enclosureMediaType === 'VOICE' ? 'VOICE' : undefined,
-        });
-
-        logEmailDispatch({
-          type: 'LETTER_ARRIVED',
-          to: recipientEmail,
-          letterId: letter._id.toString(),
-          paymentId: letter.mediaPaymentId || undefined,
-          dispatchRef: letter.trackingCode,
-          status: arrivalRes.success ? 'SENT' : 'FAILED',
-          error: arrivalRes.error,
-          timestamp: new Date().toISOString(),
-        });
-
-        await eventsColl.insertOne({
-          _id: new ObjectId(),
-          letterId: letter._id,
-          eventType: 'RECIPIENT_ARRIVAL_EMAIL_SENT',
-          metadata: { recipientEmail, hasApprovedMedia },
-          createdAt: now,
-        });
-      } catch (err: any) {
-        logEmailDispatch({
-          type: 'LETTER_ARRIVED',
-          to: recipientEmail,
-          letterId: letter._id.toString(),
-          paymentId: letter.mediaPaymentId || undefined,
-          dispatchRef: letter.trackingCode,
-          status: 'FAILED',
-          error: err.message,
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    processed.deliveredCount++;
-    processed.deliveredLetters.push({
-      id: letter._id.toString(),
-      trackingCode: letter.trackingCode,
-      recipient: recipientEmail,
-    });
+      const mediaType=letter.mediaType||letter.personalMessage?.type||letter.personalMessage?.mediaType;
+      const state=await dispatchWithRetry(db,letter._id.toString(),'arrival',new Date(letter.arrivalDispatchExpiresAt),async()=>{
+        if(!await lettersColl.findOne({_id:letter._id,status:{$in:['DELIVERED','OPENED','COMPLETED']},arrivalDispatchPending:true}))return {success:false};
+        return sendArrivalRecipientEmail({recipientEmail:rcpt.recipientEmail,recipientName:rcpt.recipientName,trackingCode:letter.trackingCode,
+          arrivalFormatted:formatDate(new Date(letter.deliveredAt||now)),recipientUrl:rcpt.recipientUrl!,
+          requiresOtp:letter.recipientVerificationMethod==='otp',hasApprovedMedia:Boolean(letter.hasMediaAttachment&&(letter.mediaStatus==='APPROVED'||letter.personalMessage?.mediaStatus==='APPROVED')),
+          mediaType:mediaType==='VIDEO'?'VIDEO':mediaType==='VOICE'?'VOICE':undefined});
+      },now);
+      if(state==='sent')await recordEvent(letter._id,'RECIPIENT_ARRIVAL_EMAIL_SENT');
+      if(state!=='pending')await lettersColl.updateOne({_id:letter._id},{$set:{arrivalDispatchPending:false,arrivalDispatchStatus:state}});
+    }catch{console.warn('[OLD-LETTERS Scheduler] Arrival notification attempt deferred.');}
   }
 
   // ----------------------------------------------------

@@ -22,6 +22,7 @@ let transporterInstance: Transporter | null = null;
  * Checks if Gmail SMTP credentials are configured in environment variables.
  */
 export function isEmailConfigured(): boolean {
+  if(process.env.NODE_ENV==='test'&&!isProduction())return false;
   const user = process.env.SMTP_USER?.trim() || SENDER_EMAIL;
   const pass = process.env.SMTP_PASS?.trim();
   return Boolean(user && pass);
@@ -32,6 +33,7 @@ export function isEmailConfigured(): boolean {
  * Never recreates transports across invocations if one is already active.
  */
 export function getTransporter(): Transporter | null {
+  if(process.env.NODE_ENV==='test'&&!isProduction())return null;
   const pass = process.env.SMTP_PASS?.trim();
   if (!pass) {
     return null;
@@ -59,6 +61,7 @@ export function getTransporter(): Transporter | null {
       },
       // Keep serverless memory footprint low
       maxConnections: 1,
+      connectionTimeout:10000, greetingTimeout:10000, socketTimeout:20000,
       pool: false,
     });
     return transporterInstance;

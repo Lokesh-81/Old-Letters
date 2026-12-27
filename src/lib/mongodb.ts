@@ -444,6 +444,7 @@ export async function getDb(dbName?: string): Promise<Db> {
       db.collection('userSessions').createIndex({expiresAt:1},{expireAfterSeconds:0}),
       db.collection('otpChallenges').createIndex({expiresAt:1},{expireAfterSeconds:0}),
       db.collection('rateLimitsV2').createIndex({expiresAt:1},{expireAfterSeconds:0}),
+      db.collection('letters').createIndex({arrivalDispatchPending:1,arrivalDispatchExpiresAt:1}),
     ]).then(()=>undefined).catch(()=>{console.warn('[OLD-LETTERS] Security index setup failed; check database privileges.');securityIndexSetup=undefined;});
   }
   if (securityIndexSetup) await securityIndexSetup;

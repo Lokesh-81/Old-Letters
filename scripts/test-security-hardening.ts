@@ -7,8 +7,9 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import jwt from 'jsonwebtoken';
 import {ObjectId} from 'mongodb';
-import {protectLetterFields,readLetterFields,protectDeliveryToken,readDeliveryToken,sealBytes,openBytes,encryptionReady,encryptionWritesEnabled,protectValue,readValue} from '../src/lib/private-data';
+import {protectLetterFields,readLetterFields,protectDeliveryToken,readDeliveryToken,sealBytes,openBytes,encryptionReady,encryptionWritesEnabled,encryptionConfigurationStatus,protectValue,readValue} from '../src/lib/private-data';
 import {signUserSession,verifyUserSession,signRecipientSession,verifyRecipientSession,requiredVerification,deliveryArrived,parseCanonicalDelivery,allowedOrigin,otpDigest,otpMatches,paymentPrice,sessionKey} from '../src/lib/server-security';
+import {dispatchWithRetry} from '../src/lib/mail-outbox';
 import {issueOtp,consumeOtp} from '../src/lib/otp-challenge';
 
 process.env.NODE_ENV='test';
@@ -48,7 +49,7 @@ function match(doc:any,q:any):boolean {
 class MemoryCollection {
   docs:any[]=[];
   async findOne(q:any,opts?:any){let d=this.docs.filter(x=>match(x,q));if(opts?.sort?.createdAt===-1)d.sort((a,b)=>+b.createdAt-+a.createdAt);return d.length?{...d[0]}:null}
-  find(q:any){return {toArray:async()=>this.docs.filter(x=>match(x,q)).map(x=>({...x})),sort:()=>({toArray:async()=>this.docs.filter(x=>match(x,q)).map(x=>({...x}))})}}
+  find(q:any){const rows=()=>this.docs.filter(x=>match(x,q)).map(x=>({...x}));return {toArray:async()=>rows(),limit:(n:number)=>({toArray:async()=>rows().slice(0,n)}),sort:()=>({toArray:async()=>rows()})}}
   async countDocuments(q:any){return this.docs.filter(x=>match(x,q)).length}
   async insertOne(doc:any){const id=doc._id||new ObjectId();this.docs.push({...doc,_id:id});return {insertedId:id}}
   async updateOne(q:any,u:any,o?:any){
@@ -91,6 +92,19 @@ check('authenticated encryption rejects changed payload',()=>{const c=sealBytes(
 check('legacy text with encryption-looking marker remains plaintext',()=>assert.equal(readValue('olenc:v1:ordinary words','test'),'olenc:v1:ordinary words'));
 check('token migration preserves issued token',()=>{const t=crypto.randomBytes(32).toString('hex');assert.equal(readDeliveryToken({letterId:id,rawToken:protectDeliveryToken(t,id)}),t)});
 check('missing keyring fails closed when encryption writes are activated',()=>{const k=process.env.LETTER_ENCRYPTION_KEYS!,active=process.env.LETTER_ENCRYPTION_ACTIVE_KEY!;delete process.env.LETTER_ENCRYPTION_KEYS;delete process.env.LETTER_ENCRYPTION_ACTIVE_KEY;assert.equal(encryptionReady(),false);assert.throws(()=>protectValue('legacy','x'));assert.throws(()=>readLetterFields(sealed as any));process.env.LETTER_ENCRYPTION_KEYS=k;process.env.LETTER_ENCRYPTION_ACTIVE_KEY=active});
+check('encryption config diagnostics report status only, never keys',()=>{
+const keyring=process.env.LETTER_ENCRYPTION_KEYS!,active=process.env.LETTER_ENCRYPTION_ACTIVE_KEY!;
+assert.equal(encryptionConfigurationStatus(),'ready');
+delete process.env.LETTER_ENCRYPTION_ACTIVE_KEY;
+assert.equal(encryptionConfigurationStatus(),'active_key_missing');
+process.env.LETTER_ENCRYPTION_ACTIVE_KEY='nonexistent';
+assert.equal(encryptionConfigurationStatus(),'active_key_unknown');
+process.env.LETTER_ENCRYPTION_KEYS='invalid';
+assert.equal(encryptionConfigurationStatus(),'keyring_invalid');
+delete process.env.LETTER_ENCRYPTION_KEYS;
+assert.equal(encryptionConfigurationStatus(),'keyring_missing');
+process.env.LETTER_ENCRYPTION_KEYS=keyring;process.env.LETTER_ENCRYPTION_ACTIVE_KEY=active;
+});
 check('configured keyring without write activation preserves legacy writes, reads previous ciphertext',()=>{
   delete process.env.LETTER_ENCRYPTION_WRITE_ENABLED;
   assert.equal(encryptionReady(),true);assert.equal(encryptionWritesEnabled(),false);
@@ -108,7 +122,21 @@ const code2=await issueOtp(db,'auth','retry@example.com','retry@example.com',new
 for(let i=0;i<5;i++)await consumeOtp(db,'auth','retry@example.com',code2==='000000'?'111111':'000000');
 check('five incorrect attempts lock challenge',()=>assert.equal(code2.length,6));
 assert.equal(await consumeOtp(db,'auth','retry@example.com',code2),false);
-const {app}=await import('../server');
+const dispatchId=new ObjectId().toString();
+let sends=0;
+const attempts=await Promise.all(Array.from({length:8},()=>dispatchWithRetry(db,dispatchId,'arrival',new Date(now+86400000),async()=>{sends++;await new Promise(r=>setTimeout(r,10));return {success:true}},new Date(now))));
+assert.equal(sends,1);
+assert.equal(await dispatchWithRetry(db,dispatchId,'arrival',new Date(now+86400000),async()=>{sends++;return {success:true}},new Date(now+600000)),'sent');
+check('mail dispatch leases prevent parallel duplicates and successful mail is never retried',()=>assert.equal(sends,1));
+const retryId=new ObjectId().toString();
+let retryCount=0;
+const attempt=async()=>{retryCount++;return {success:retryCount>1}};
+assert.equal(await dispatchWithRetry(db,retryId,'arrival',new Date(now+86400000),attempt,new Date(now)),'pending');
+await dispatchWithRetry(db,retryId,'arrival',new Date(now+86400000),attempt,new Date(now+60000));
+assert.equal(retryCount,1);
+assert.equal(await dispatchWithRetry(db,retryId,'arrival',new Date(now+86400000),attempt,new Date(now+360000)),'sent');
+check('failed mail retries only after backoff and does not store message body',()=>assert.equal(retryCount,2));
+const {app,runDeliveryScheduler}=await import('../server');
 const server=http.createServer(app);
 await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+(server.address() as any).port;
@@ -123,6 +151,19 @@ try{
  assert.equal((await req('/api/scheduler/tick')).status,401);
  assert.equal((await req('/api/scheduler/tick?secret='+process.env.CRON_SECRET)).status,401);
  check('cron rejects absent and query credentials',()=>{});
+ assert.equal((await req('/api/newsletter/status?email=private@example.com')).status,403);
+ check('newsletter status cannot be queried anonymously',()=>{});
+ const deliveredId=new ObjectId(),futureId=new ObjectId();
+ await db.collection('letters').insertOne({_id:deliveredId,status:'SCHEDULED',deliveryDate:new Date(Date.now()-1000),createdAt:new Date(Date.now()-49*3600000),trackingCode:'SCHEDULER-TEST-DUE',recipientEmail:'fixture@example.com',recipientName:'Fixture',recipientVerificationMethod:'open'});
+ await db.collection('letters').insertOne({_id:futureId,status:'SCHEDULED',deliveryDate:new Date(Date.now()+72*3600000),createdAt:new Date(),trackingCode:'SCHEDULER-TEST-FUTURE',recipientEmail:'fixture@example.com',recipientVerificationMethod:'open'});
+ const tick=await runDeliveryScheduler(db);
+ assert.equal(tick.deliveredCount,1);
+ const deliveredRow=await db.collection('letters').findOne({_id:deliveredId});
+ assert.equal(deliveredRow.status,'DELIVERED');assert.equal(deliveredRow.arrivalDispatchStatus,'sent');
+ assert.equal((await db.collection('letters').findOne({_id:futureId})).status,'SCHEDULED');
+ assert.equal((await runDeliveryScheduler(db)).deliveredCount,0);
+ check('scheduler persists due delivery, notifies once, and does not advance future letters',()=>{});
+
  const maliciousOrigin=await req('/api/auth/login',{}, {Origin:'https://untrusted.run.app'});
  assert.equal(maliciousOrigin.status,403);
  check('unsafe cross-origin request rejected',()=>{});

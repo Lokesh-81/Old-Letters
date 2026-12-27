@@ -12,7 +12,9 @@
  * 6. UI label and copy validation (Subscribe label, dispatches explanation, consent checkbox)
  */
 
-process.env.NODE_ENV = 'test';
+import {configureTestEnvironment,cleanupTestEnvironment} from './test-isolation';
+configureTestEnvironment();
+process.env.ENABLE_TEST_ROUTES='1';
 
 import http from 'http';
 import fs from 'fs';
@@ -261,7 +263,7 @@ async function runNewsletterTests() {
   console.log('===============================================================');
 }
 
-runNewsletterTests().catch((err) => {
+runNewsletterTests().finally(cleanupTestEnvironment).catch((err) => {
   console.error('Newsletter test execution error:', err);
   process.exit(1);
 });

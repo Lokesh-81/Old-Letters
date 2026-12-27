@@ -16,6 +16,16 @@ function getKeys():Map<string,Buffer> {
   }
   return keys;
 }
+// Non-sensitive configuration health: never expose the keyring, key IDs, or parser errors.
+export function encryptionConfigurationStatus(): 'keyring_missing'|'keyring_invalid'|'active_key_missing'|'active_key_unknown'|'ready' {
+  if(!process.env.LETTER_ENCRYPTION_KEYS)return 'keyring_missing';
+  let keys:Map<string,Buffer>;
+  try{keys=getKeys();}catch{return 'keyring_invalid';}
+  if(!keys.size)return 'keyring_invalid';
+  const active=process.env.LETTER_ENCRYPTION_ACTIVE_KEY;
+  if(!active)return 'active_key_missing';
+  return keys.has(active)?'ready':'active_key_unknown';
+}
 export function encryptionReady():boolean {
   const keys=getKeys(); const active=process.env.LETTER_ENCRYPTION_ACTIVE_KEY;
   if (!keys.size && !active) return false;

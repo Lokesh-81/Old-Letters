@@ -1,7 +1,7 @@
 // server.ts
 import express from "express";
 import fs from "fs";
-import crypto5 from "crypto";
+import crypto6 from "crypto";
 import dotenv2 from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -146,11 +146,13 @@ var SENDER_NAME = "OLD-LETTERS";
 var SENDER_FORMATTED = `"${SENDER_NAME}" <${SENDER_EMAIL}>`;
 var transporterInstance = null;
 function isEmailConfigured() {
+  if (process.env.NODE_ENV === "test" && !isProduction()) return false;
   const user = process.env.SMTP_USER?.trim() || SENDER_EMAIL;
   const pass = process.env.SMTP_PASS?.trim();
   return Boolean(user && pass);
 }
 function getTransporter() {
+  if (process.env.NODE_ENV === "test" && !isProduction()) return null;
   const pass = process.env.SMTP_PASS?.trim();
   if (!pass) {
     return null;
@@ -175,6 +177,9 @@ function getTransporter() {
       },
       // Keep serverless memory footprint low
       maxConnections: 1,
+      connectionTimeout: 1e4,
+      greetingTimeout: 1e4,
+      socketTimeout: 2e4,
       pool: false
     });
     return transporterInstance;
@@ -863,6 +868,19 @@ function getKeys() {
   }
   return keys;
 }
+function encryptionConfigurationStatus() {
+  if (!process.env.LETTER_ENCRYPTION_KEYS) return "keyring_missing";
+  let keys;
+  try {
+    keys = getKeys();
+  } catch {
+    return "keyring_invalid";
+  }
+  if (!keys.size) return "keyring_invalid";
+  const active = process.env.LETTER_ENCRYPTION_ACTIVE_KEY;
+  if (!active) return "active_key_missing";
+  return keys.has(active) ? "ready" : "active_key_unknown";
+}
 function encryptionReady() {
   const keys = getKeys();
   const active = process.env.LETTER_ENCRYPTION_ACTIVE_KEY;
@@ -1065,7 +1083,8 @@ async function getDb(dbName) {
       db.collection("userSessions").createIndex({ userId: 1 }),
       db.collection("userSessions").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       db.collection("otpChallenges").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-      db.collection("rateLimitsV2").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+      db.collection("rateLimitsV2").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      db.collection("letters").createIndex({ arrivalDispatchPending: 1, arrivalDispatchExpiresAt: 1 })
     ]).then(() => void 0).catch(() => {
       console.warn("[OLD-LETTERS] Security index setup failed; check database privileges.");
       securityIndexSetup = void 0;
@@ -2798,6 +2817,64 @@ function validateScreenshotUrl(urlStr) {
   return { valid: true };
 }
 
+// src/lib/mail-outbox.ts
+import crypto5 from "node:crypto";
+async function dispatchWithRetry(db, letterId, kind, expiresAt, send, now = /* @__PURE__ */ new Date()) {
+  const _id = crypto5.createHash("sha256").update(letterId + "\0" + kind).digest("hex");
+  const jobs = db.collection("mailOutbox");
+  if (expiresAt <= now) return "expired";
+  try {
+    await jobs.updateOne({ _id }, { $setOnInsert: {
+      letterId,
+      kind,
+      state: "pending",
+      attempts: 0,
+      nextAt: now,
+      leaseUntil: /* @__PURE__ */ new Date(0),
+      expiresAt,
+      createdAt: now,
+      updatedAt: now
+    } }, { upsert: true });
+  } catch (err) {
+    if (err?.code !== 11e3) throw err;
+  }
+  const lease = crypto5.randomUUID();
+  const claim = await jobs.updateOne({
+    _id,
+    state: { $in: ["pending", "sending"] },
+    attempts: { $lt: 5 },
+    nextAt: { $lte: now },
+    leaseUntil: { $lte: now },
+    expiresAt: { $gt: now }
+  }, { $set: { state: "sending", lease, leaseUntil: /* @__PURE__ */ new Date(+now + 3e5), updatedAt: now }, $inc: { attempts: 1 } });
+  if (claim.modifiedCount !== 1) {
+    const existing = await jobs.findOne({ _id });
+    if (existing?.state === "sent") return "sent";
+    if (existing?.state === "failed" || existing?.attempts >= 5 && existing.leaseUntil <= now) return "failed";
+    if (existing?.expiresAt <= now) return "expired";
+    return "pending";
+  }
+  const claimed = await jobs.findOne({ _id, lease });
+  if (!claimed) return "pending";
+  let sent = false;
+  try {
+    sent = (await send()).success === true;
+  } catch {
+  }
+  const state = sent ? "sent" : claimed.attempts >= 5 ? "failed" : "pending";
+  const finishedAt = /* @__PURE__ */ new Date();
+  await jobs.updateOne({ _id, lease, state: "sending" }, {
+    $set: {
+      state,
+      updatedAt: finishedAt,
+      leaseUntil: /* @__PURE__ */ new Date(0),
+      nextAt: new Date(+now + Math.min(60, 5 * 2 ** (claimed.attempts - 1)) * 6e4)
+    },
+    $unset: { lease: "" }
+  });
+  return state;
+}
+
 // src/lib/delivery.ts
 function parseToMs(val) {
   if (val === null || val === void 0 || val === "") return null;
@@ -2917,7 +2994,7 @@ app.use("/api", (req, res, next) => {
 });
 var adminEmail = process.env.ADMIN_EMAIL || "admin@old-letters.in";
 function hashSha2562(val) {
-  return crypto5.createHash("sha256").update(val).digest("hex");
+  return crypto6.createHash("sha256").update(val).digest("hex");
 }
 function getCookieSecurity(req) {
   if (process.env.NODE_ENV === "production") return true;
@@ -2942,7 +3019,7 @@ function clearSessionCookie(res, req) {
   }
 }
 async function issueSession(req, res, user, method) {
-  const sid = crypto5.randomBytes(32).toString("hex");
+  const sid = crypto6.randomBytes(32).toString("hex");
   const token = signUserSession(user, method, sid);
   const db = await getDb();
   const now = /* @__PURE__ */ new Date();
@@ -3208,7 +3285,7 @@ app.get("/api/health", async (req, res) => {
     emailConfigured: isEmailConfigured(),
     googleOAuthConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     database: "MongoDB Atlas Protocol",
-    security: { encryptionConfigured: (() => {
+    security: { encryptionStatus: encryptionConfigurationStatus(), encryptionConfigured: (() => {
       try {
         return encryptionReady();
       } catch {
@@ -3292,7 +3369,7 @@ app.post(["/api/newsletter/subscribe", "/api/subscribe"], async (req, res) => {
         message: "You are already subscribed to OLD-LETTERS dispatches. Thank you for your continued readership!"
       });
     }
-    const unsubscribeToken = crypto5.randomBytes(24).toString("hex");
+    const unsubscribeToken = crypto6.randomBytes(24).toString("hex");
     const unsubscribeUrl = `${APP_URL}/unsubscribe?token=${unsubscribeToken}&email=${encodeURIComponent(normalizedEmail)}`;
     if (existing && existing.status === "UNSUBSCRIBED") {
       await updateSubscriberDoc(normalizedEmail, {
@@ -3313,7 +3390,7 @@ app.post(["/api/newsletter/subscribe", "/api/subscribe"], async (req, res) => {
         alreadySubscribed: false,
         resubscribed: true,
         message: "Welcome back! Your subscription to OLD-LETTERS dispatches has been restored.",
-        ...process.env.NODE_ENV !== "production" ? { devUnsubscribeToken: unsubscribeToken } : {}
+        ...testOnly() ? { devUnsubscribeToken: unsubscribeToken } : {}
       });
     }
     const newDoc = {
@@ -3335,7 +3412,7 @@ app.post(["/api/newsletter/subscribe", "/api/subscribe"], async (req, res) => {
       success: true,
       alreadySubscribed: false,
       message: "Welcome to OLD-LETTERS. You are now subscribed to our dispatches.",
-      ...process.env.NODE_ENV !== "production" ? { devUnsubscribeToken: unsubscribeToken } : {}
+      ...testOnly() ? { devUnsubscribeToken: unsubscribeToken } : {}
     });
   } catch (err) {
     console.error("[Newsletter] Subscription error:", err);
@@ -3436,6 +3513,7 @@ app.get(["/api/newsletter/unsubscribe", "/api/unsubscribe"], async (req, res) =>
 });
 app.get("/api/newsletter/status", async (req, res) => {
   const email = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
+  if (!testOnly() && (!req.user?.emailVerified || req.user.email?.toLowerCase() !== email)) return res.status(403).json({ error: "Subscription status is private." });
   if (!email) {
     return res.status(400).json({ error: "Email parameter required." });
   }
@@ -3675,7 +3753,7 @@ app.get(["/api/auth/google", "/auth/google"], (req, res, next) => {
     termsVersion: req.query.termsVersion || CURRENT_TERMS_VERSION,
     privacyVersion: req.query.privacyVersion || CURRENT_PRIVACY_VERSION,
     timestamp: Date.now(),
-    nonce: crypto5.randomBytes(32).toString("hex")
+    nonce: crypto6.randomBytes(32).toString("hex")
   };
   res.cookie("oldletters_oauth_consent", JSON.stringify(consentPayload), {
     httpOnly: true,
@@ -4678,7 +4756,7 @@ app.post(["/api/letters/draft", "/api/letters/save-draft"], requireAuth, async (
       });
     }
     const newId = new ObjectId();
-    const trackingCode = "OL-" + crypto5.randomBytes(8).toString("hex").toUpperCase();
+    const trackingCode = "OL-" + crypto6.randomBytes(8).toString("hex").toUpperCase();
     const draftDoc = {
       _id: newId,
       senderId,
@@ -4739,8 +4817,8 @@ app.post("/api/letters", requireAuth, async (req, res) => {
     }
     const input = parseResult.data;
     if (input.content.length > 1e5 || input.greeting.length > 1e3 || input.signoff.length > 1e3 || req.body.attachments !== void 0 && (!Array.isArray(req.body.attachments) || JSON.stringify(req.body.attachments).length > 1e6)) return res.status(400).json({ success: false, error: "Letter content or enclosures exceed the permitted size." });
-    const trackingCode = "OL-" + crypto5.randomBytes(8).toString("hex").toUpperCase();
-    const rawDeliveryToken = crypto5.randomBytes(32).toString("hex");
+    const trackingCode = "OL-" + crypto6.randomBytes(8).toString("hex").toUpperCase();
+    const rawDeliveryToken = crypto6.randomBytes(32).toString("hex");
     const tokenHash = hashSha2562(rawDeliveryToken);
     let passphraseHash = void 0;
     if (input.passphrase) {
@@ -5102,7 +5180,7 @@ app.post("/api/letters/:id/post", requireAuth, async (req, res) => {
     const existingToken = await tokensColl.findOne({ letterId: letter._id });
     let rawDeliveryToken = readDeliveryToken(existingToken) || "";
     if (!existingToken) {
-      rawDeliveryToken = crypto5.randomBytes(32).toString("hex");
+      rawDeliveryToken = crypto6.randomBytes(32).toString("hex");
       const tokenHash = hashSha2562(rawDeliveryToken);
       await tokensColl.insertOne({
         _id: new ObjectId(),
@@ -5854,285 +5932,124 @@ async function runDeliveryScheduler(db) {
       }
     ]
   }).toArray();
-  for (const letter of activeScheduledLetters) {
-    const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    const postedAt = new Date(letter.postedAt || letter.createdAt);
-    const elapsedMs = now.getTime() - postedAt.getTime();
-    const msUntilArrival = deliveryTimeMs - now.getTime();
-    if (elapsedMs >= 24 * 3600 * 1e3 && now.getTime() < deliveryTimeMs) {
-      const alreadySentHalfway = await eventsColl.findOne({
-        letterId: letter._id,
-        eventType: "HALFWAY_EMAIL_SENT"
-      });
-      if (!alreadySentHalfway) {
-        try {
-          await eventsColl.insertOne({
-            _id: new ObjectId(),
-            letterId: letter._id,
-            eventType: "HALFWAY_EMAIL_SENT",
-            createdAt: now
-          });
-        } catch {
-          continue;
-        }
-        const recipient = await recipientsColl.findOne({ letterId: letter._id });
-        const senderEmail = (letter.senderEmail || "").toLowerCase();
-        const senderName = letter.senderName || "Correspondent";
-        const recipientEmail = (recipient?.email || letter.recipientEmail || "").toLowerCase();
-        const recipientName = recipient?.displayName || letter.recipientName || "Recipient";
-        const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
-        const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
-        const archiveUrl = `${APP_URL}/archive`;
-        const scheduledArrivalFormatted = deliveryDate.toLocaleString("en-US", {
-          month: "long",
-          day: "numeric",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          timeZoneName: "short"
-        });
-        if (senderEmail) {
-          try {
-            const senderRes = await sendHalfwaySenderEmail({
-              senderEmail,
-              senderName,
-              recipientName,
-              trackingCode: letter.trackingCode,
-              scheduledArrivalFormatted,
-              archiveUrl
-            });
-            logEmailDispatch({
-              type: "SENDER_WAITING_UPDATE",
-              to: senderEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: senderRes.success ? "SENT" : "FAILED",
-              error: senderRes.error
-            });
-          } catch (err) {
-            logEmailDispatch({
-              type: "SENDER_WAITING_UPDATE",
-              to: senderEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: "FAILED",
-              error: err.message
-            });
-          }
-        }
-        if (recipientEmail) {
-          try {
-            const rcptRes = await sendHalfwayRecipientEmail({
-              recipientEmail,
-              recipientName,
-              trackingCode: letter.trackingCode,
-              scheduledArrivalFormatted,
-              recipientUrl
-            });
-            logEmailDispatch({
-              type: "RECIPIENT_WAITING_UPDATE",
-              to: recipientEmail,
-              letterId: letter._id.toString(),
-              dispatchRef: letter.trackingCode,
-              status: rcptRes.success ? "SENT" : "FAILED",
-              error: rcptRes.error
-            });
-          } catch {
-          }
-        }
-        processed.halfwayCount++;
-      }
+  async function recordEvent(letterId, eventType) {
+    try {
+      await eventsColl.updateOne({ letterId, eventType }, { $setOnInsert: { letterId, eventType, createdAt: /* @__PURE__ */ new Date() } }, { upsert: true });
+    } catch (err) {
+      if (err?.code !== 11e3) throw err;
     }
-    if (msUntilArrival <= 30 * 60 * 1e3 && now.getTime() < deliveryTimeMs) {
-      const alreadySentPreArrival = await eventsColl.findOne({
-        letterId: letter._id,
-        eventType: "PRE_ARRIVAL_NOTICE_SENT"
-      });
-      if (!alreadySentPreArrival) {
-        try {
-          await eventsColl.insertOne({
-            _id: new ObjectId(),
-            letterId: letter._id,
-            eventType: "PRE_ARRIVAL_NOTICE_SENT",
-            createdAt: now
-          });
-        } catch {
-          continue;
+  }
+  async function recipientContext(letter) {
+    const recipient = await recipientsColl.findOne({ letterId: { $in: [letter._id, letter._id.toString()] } });
+    const token = await tokensColl.findOne({ letterId: { $in: [letter._id, letter._id.toString()] }, revoked: { $ne: true }, $or: [{ expiresAt: { $gt: /* @__PURE__ */ new Date() } }, { expiresAt: null }, { expiresAt: { $exists: false } }] });
+    const previousToken = token || await tokensColl.findOne({ letterId: { $in: [letter._id, letter._id.toString()] } });
+    const raw = token ? readDeliveryToken(token) : !previousToken ? letter.trackingCode : null;
+    return {
+      recipientEmail: (recipient?.email || letter.recipientEmail || "").toLowerCase(),
+      recipientName: recipient?.displayName || letter.recipientName || "Recipient",
+      recipientUrl: raw ? `${APP_URL}/letter/${encodeURIComponent(raw)}` : null
+    };
+  }
+  const formatDate = (d) => d.toLocaleString("en-US", { month: "long", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  for (const letter of activeScheduledLetters) {
+    try {
+      const { date: deliveryDate, ms: deliveryTimeMs } = resolveDeliveryDate(letter);
+      if (!Number.isFinite(deliveryTimeMs) || now.getTime() >= deliveryTimeMs) continue;
+      const postedAt = new Date(letter.postedAt || letter.createdAt);
+      if (!await lettersColl.findOne({ _id: letter._id, status: "SCHEDULED" })) continue;
+      const rcpt = await recipientContext(letter);
+      const scheduledArrivalFormatted = formatDate(deliveryDate);
+      const trackingCode = letter.trackingCode;
+      const letterId = letter._id.toString();
+      const senderEmail = (letter.senderEmail || "").toLowerCase();
+      if (+now - +postedAt >= 24 * 36e5 && !await eventsColl.findOne({ letterId: letter._id, eventType: "HALFWAY_EMAIL_SENT" })) {
+        const senderState = senderEmail ? await dispatchWithRetry(
+          db,
+          letterId,
+          "halfway-sender",
+          deliveryDate,
+          () => sendHalfwaySenderEmail({ senderEmail, senderName: letter.senderName || "Correspondent", recipientName: rcpt.recipientName, trackingCode, scheduledArrivalFormatted, archiveUrl: `${APP_URL}/archive` }),
+          now
+        ) : "sent";
+        const recipientState = rcpt.recipientEmail && rcpt.recipientUrl ? await dispatchWithRetry(
+          db,
+          letterId,
+          "halfway-recipient",
+          deliveryDate,
+          () => sendHalfwayRecipientEmail({ recipientEmail: rcpt.recipientEmail, recipientName: rcpt.recipientName, trackingCode, scheduledArrivalFormatted, recipientUrl: rcpt.recipientUrl }),
+          now
+        ) : "sent";
+        if (senderState === "sent" && recipientState === "sent") {
+          await recordEvent(letter._id, "HALFWAY_EMAIL_SENT");
+          processed.halfwayCount++;
         }
-        const recipient = await recipientsColl.findOne({ letterId: letter._id });
-        const recipientEmail = (recipient?.email || letter.recipientEmail || "").toLowerCase();
-        const recipientName = recipient?.displayName || letter.recipientName || "Recipient";
-        const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-        const tokenStr = readDeliveryToken(tokenDoc) || letter.trackingCode;
-        const recipientUrl = `${APP_URL}/letter/${tokenStr}`;
-        const scheduledArrivalFormatted = deliveryDate.toLocaleString("en-US", {
-          month: "long",
-          day: "numeric",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          timeZoneName: "short"
-        });
-        if (recipientEmail) {
-          if (letter.recipientVerificationMethod === "otp") {
-            const otpCode = await issueOtp(db, "delivery", letter._id.toString(), recipientEmail, new Date(deliveryDate.getTime() + 60 * 60 * 1e3), letter._id);
-            try {
-              const otpRes = await sendPreArrivalOtpRecipientEmail({
-                recipientEmail,
-                recipientName,
-                trackingCode: letter.trackingCode,
-                otpCode,
-                scheduledArrivalFormatted,
-                recipientUrl
-              });
-              logEmailDispatch({
-                type: "RECIPIENT_PRE_ARRIVAL_OTP",
-                to: recipientEmail,
-                letterId: letter._id.toString(),
-                dispatchRef: letter.trackingCode,
-                status: otpRes.success ? "SENT" : "FAILED",
-                error: otpRes.error
-              });
-            } catch (err) {
-              logEmailDispatch({
-                type: "RECIPIENT_PRE_ARRIVAL_OTP",
-                to: recipientEmail,
-                letterId: letter._id.toString(),
-                dispatchRef: letter.trackingCode,
-                status: "FAILED",
-                error: err.message
-              });
-            }
-          }
+      }
+      if (deliveryTimeMs - now.getTime() <= 30 * 6e4 && letter.recipientVerificationMethod === "otp" && rcpt.recipientEmail && rcpt.recipientUrl && !await eventsColl.findOne({ letterId: letter._id, eventType: "PRE_ARRIVAL_NOTICE_SENT" })) {
+        const state = await dispatchWithRetry(db, letterId, "pre-arrival", deliveryDate, async () => {
+          const otpCode = await issueOtp(db, "delivery", letterId, rcpt.recipientEmail, new Date(deliveryTimeMs + 36e5), letter._id);
+          return sendPreArrivalOtpRecipientEmail({ recipientEmail: rcpt.recipientEmail, recipientName: rcpt.recipientName, trackingCode, otpCode, scheduledArrivalFormatted, recipientUrl: rcpt.recipientUrl });
+        }, now);
+        if (state === "sent") {
+          await recordEvent(letter._id, "PRE_ARRIVAL_NOTICE_SENT");
           processed.preArrivalCount++;
         }
       }
+    } catch {
+      console.warn("[OLD-LETTERS Scheduler] Scheduled message attempt deferred.");
     }
   }
   const candidateScheduledLetters = await lettersColl.find({
     status: { $in: ["SCHEDULED", "IN TRANSIT", "IN_TRANSIT"] },
     $or: [
       { deliveryDate: { $lte: now } },
-      {
-        deliveryDate: { $exists: false },
-        scheduledDeliveryAt: { $lte: now }
-      },
-      {
-        deliveryDate: { $exists: false },
-        scheduledDeliveryAt: { $exists: false },
-        createdAt: { $lte: now }
-      }
+      { deliveryDate: { $exists: false }, scheduledDeliveryAt: { $lte: now } },
+      { deliveryDate: { $exists: false }, scheduledDeliveryAt: { $exists: false }, createdAt: { $lte: now } }
     ]
   }).toArray();
-  const dueLetters = candidateScheduledLetters.filter((letter) => {
-    const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);
-    return now.getTime() >= deliveryTimeMs;
-  });
-  for (const letter of dueLetters) {
-    const updated = await lettersColl.findOneAndUpdate(
+  for (const letter of candidateScheduledLetters) {
+    if (!deliveryArrived(letter, resolveDeliveryDate(letter).ms, +now)) continue;
+    const updated = await lettersColl.updateOne(
       { _id: letter._id, status: { $in: ["SCHEDULED", "IN TRANSIT", "IN_TRANSIT"] } },
-      {
-        $set: {
-          status: "DELIVERED",
-          deliveredAt: now,
-          updatedAt: now
-        }
-      }
+      { $set: { status: "DELIVERED", deliveredAt: now, updatedAt: now, arrivalDispatchPending: true, arrivalDispatchExpiresAt: new Date(+now + 7 * 864e5) } }
     );
-    if (!updated) continue;
-    await eventsColl.insertOne({
-      _id: new ObjectId(),
-      letterId: letter._id,
-      eventType: "LETTER_DELIVERED",
-      createdAt: now
-    });
-    const recipient = await recipientsColl.findOne({ letterId: letter._id });
-    const recipientEmail = (recipient?.email || letter.recipientEmail || "").toLowerCase();
-    const recipientName = recipient?.displayName || letter.recipientName || "Recipient";
-    const tokenDoc = await tokensColl.findOne({ letterId: letter._id });
-    let tokenStr = readDeliveryToken(tokenDoc);
-    if (!tokenStr) {
-      tokenStr = crypto5.randomBytes(32).toString("hex");
-      const tokenHash = hashSha2562(tokenStr);
-      await tokensColl.insertOne({
-        _id: new ObjectId(),
-        letterId: letter._id,
-        tokenHash,
-        rawToken: protectDeliveryToken(tokenStr, letter._id.toString()),
-        expiresAt: new Date(now.getTime() + 30 * 24 * 3600 * 1e3),
-        createdAt: now
-      });
-    }
-    const deliveryUrl = `${APP_URL}/letter/${tokenStr}`;
-    const arrivalFormatted = now.toLocaleString("en-US", {
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      timeZoneName: "short"
-    });
-    if (recipientEmail) {
-      if (letter.recipientVerificationMethod === "otp") {
-        const existingOtp = await db.collection("otpChallenges").findOne({
-          purpose: "delivery",
-          identifier: letter._id.toString(),
-          used: false,
-          expiresAt: { $gte: now }
-        });
-      }
-      const hasApprovedMedia = Boolean(
-        letter.hasMediaAttachment && (letter.mediaStatus === "APPROVED" || letter.personalMessage?.mediaStatus === "APPROVED")
-      );
-      const enclosureMediaType = letter.mediaType || letter.personalMessage?.type || letter.personalMessage?.mediaType;
+    if (updated.modifiedCount === 1) {
+      processed.deliveredCount++;
+      processed.deliveredLetters.push({ id: letter._id.toString() });
       try {
-        const arrivalRes = await sendArrivalRecipientEmail({
-          recipientEmail,
-          recipientName,
-          trackingCode: letter.trackingCode,
-          arrivalFormatted,
-          recipientUrl: deliveryUrl,
-          requiresOtp: letter.recipientVerificationMethod === "otp",
-          hasApprovedMedia,
-          mediaType: enclosureMediaType === "VIDEO" ? "VIDEO" : enclosureMediaType === "VOICE" ? "VOICE" : void 0
-        });
-        logEmailDispatch({
-          type: "LETTER_ARRIVED",
-          to: recipientEmail,
-          letterId: letter._id.toString(),
-          paymentId: letter.mediaPaymentId || void 0,
-          dispatchRef: letter.trackingCode,
-          status: arrivalRes.success ? "SENT" : "FAILED",
-          error: arrivalRes.error,
-          timestamp: (/* @__PURE__ */ new Date()).toISOString()
-        });
-        await eventsColl.insertOne({
-          _id: new ObjectId(),
-          letterId: letter._id,
-          eventType: "RECIPIENT_ARRIVAL_EMAIL_SENT",
-          metadata: { recipientEmail, hasApprovedMedia },
-          createdAt: now
-        });
-      } catch (err) {
-        logEmailDispatch({
-          type: "LETTER_ARRIVED",
-          to: recipientEmail,
-          letterId: letter._id.toString(),
-          paymentId: letter.mediaPaymentId || void 0,
-          dispatchRef: letter.trackingCode,
-          status: "FAILED",
-          error: err.message,
-          timestamp: (/* @__PURE__ */ new Date()).toISOString()
-        });
+        await recordEvent(letter._id, "LETTER_DELIVERED");
+      } catch {
+        console.warn("[OLD-LETTERS Scheduler] Delivery event recording deferred.");
       }
     }
-    processed.deliveredCount++;
-    processed.deliveredLetters.push({
-      id: letter._id.toString(),
-      trackingCode: letter.trackingCode,
-      recipient: recipientEmail
-    });
+  }
+  const pending = await lettersColl.find({ arrivalDispatchPending: true, arrivalDispatchExpiresAt: { $gt: now }, status: { $in: ["DELIVERED", "OPENED", "COMPLETED"] } }).limit(50).toArray();
+  for (const letter of pending) {
+    try {
+      const rcpt = await recipientContext(letter);
+      const original = await eventsColl.findOne({ letterId: letter._id, eventType: "RECIPIENT_ARRIVAL_EMAIL_SENT" });
+      if (original || !rcpt.recipientEmail || !rcpt.recipientUrl) {
+        await lettersColl.updateOne({ _id: letter._id }, { $set: { arrivalDispatchPending: false, arrivalDispatchStatus: original ? "sent" : "unavailable" } });
+        continue;
+      }
+      const mediaType = letter.mediaType || letter.personalMessage?.type || letter.personalMessage?.mediaType;
+      const state = await dispatchWithRetry(db, letter._id.toString(), "arrival", new Date(letter.arrivalDispatchExpiresAt), async () => {
+        if (!await lettersColl.findOne({ _id: letter._id, status: { $in: ["DELIVERED", "OPENED", "COMPLETED"] }, arrivalDispatchPending: true })) return { success: false };
+        return sendArrivalRecipientEmail({
+          recipientEmail: rcpt.recipientEmail,
+          recipientName: rcpt.recipientName,
+          trackingCode: letter.trackingCode,
+          arrivalFormatted: formatDate(new Date(letter.deliveredAt || now)),
+          recipientUrl: rcpt.recipientUrl,
+          requiresOtp: letter.recipientVerificationMethod === "otp",
+          hasApprovedMedia: Boolean(letter.hasMediaAttachment && (letter.mediaStatus === "APPROVED" || letter.personalMessage?.mediaStatus === "APPROVED")),
+          mediaType: mediaType === "VIDEO" ? "VIDEO" : mediaType === "VOICE" ? "VOICE" : void 0
+        });
+      }, now);
+      if (state === "sent") await recordEvent(letter._id, "RECIPIENT_ARRIVAL_EMAIL_SENT");
+      if (state !== "pending") await lettersColl.updateOne({ _id: letter._id }, { $set: { arrivalDispatchPending: false, arrivalDispatchStatus: state } });
+    } catch {
+      console.warn("[OLD-LETTERS Scheduler] Arrival notification attempt deferred.");
+    }
   }
   const mediaRetentionMs = Number(process.env.MEDIA_RETENTION_MS) || 7 * 24 * 3600 * 1e3;
   const mediaRetentionCutoff = new Date(now.getTime() - mediaRetentionMs);
@@ -6623,7 +6540,7 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
     }
     mimeType = sigCheck.detectedMime;
     const mediaType = payment.mediaType || (mimeType.toLowerCase().includes("video") ? "VIDEO" : "VOICE");
-    const storageKey = `media_${Date.now()}_${crypto5.randomBytes(8).toString("hex")}`;
+    const storageKey = `media_${Date.now()}_${crypto6.randomBytes(8).toString("hex")}`;
     const filename = `${storageKey}.${mediaType === "VIDEO" ? "webm" : "webm"}`;
     const gridResult = await uploadGridFSBuffer("letterMedia", filename, buffer, {
       paymentId: payment._id.toString(),

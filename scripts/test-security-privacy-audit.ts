@@ -10,6 +10,8 @@ import fs from 'fs';
 import path from 'path';
 import { validateMediaSignature, validateScreenshotUrl } from '../src/lib/security';
 import { consumeDistributedRateLimit } from '../src/lib/mongodb';
+import {configureTestEnvironment,cleanupTestEnvironment} from './test-isolation';
+configureTestEnvironment();
 
 async function runSecurityPrivacySuite() {
   console.log('===================================================================');
@@ -180,7 +182,7 @@ async function runSecurityPrivacySuite() {
   console.log('===================================================================\n');
 }
 
-runSecurityPrivacySuite().catch((err) => {
+runSecurityPrivacySuite().finally(cleanupTestEnvironment).catch((err) => {
   console.error('Audit test run error:', err);
   process.exit(1);
 });

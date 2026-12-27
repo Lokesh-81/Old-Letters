@@ -65,8 +65,7 @@ No production database records are deleted or rewritten automatically.
   external malware scanner, WAF, Atlas backups and independent key management/rotation,
   live SMTP and provider monitoring require external provisioning or deliberate
   user-visible account flows. Do not claim those are enabled just from this commit.
-- SMTP retries/outbox reconciliation and old GridFS migration are not yet complete;
-  monitor missed dispatches rather than assuming exactly-once mail delivery.
+- Scheduled halfway, pre-arrival and arrival mail uses a bounded retry ledger with atomic leases, minimal metadata and preserved historical event markers. SMTP is not exactly-once; monitor exhausted retries, and verify real delivery. Immediate confirmation, payment and newsletter SMTP retry workflows and old GridFS migration remain separate.
 - No guarantee of absolute security. Treat any prior exposed credential as
   potentially compromised; rotate, review access logs and investigate anomalous activity.
 
