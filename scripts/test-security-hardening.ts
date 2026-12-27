@@ -105,6 +105,27 @@ delete process.env.LETTER_ENCRYPTION_KEYS;
 assert.equal(encryptionConfigurationStatus(),'keyring_missing');
 process.env.LETTER_ENCRYPTION_KEYS=keyring;process.env.LETTER_ENCRYPTION_ACTIVE_KEY=active;
 });
+check('raw 64-hex and wrapped JSON formats resolve to the same k1 encryption key',()=>{
+  const prev=process.env.LETTER_ENCRYPTION_KEYS!,active=process.env.LETTER_ENCRYPTION_ACTIVE_KEY!;
+  const testKey=crypto.randomBytes(32).toString('hex'),json=JSON.stringify({k1:testKey});
+  try{
+    process.env.LETTER_ENCRYPTION_ACTIVE_KEY='k1';
+    process.env.LETTER_ENCRYPTION_KEYS=json;
+    const ciphertext=sealBytes(Buffer.from('same key'),'test-format');
+    for(const candidate of [testKey,JSON.stringify(json),"'"+json+"'",'LETTER_ENCRYPTION_KEYS='+json,JSON.stringify(testKey)]){
+      process.env.LETTER_ENCRYPTION_KEYS=candidate;
+      assert.equal(encryptionConfigurationStatus(),'ready');
+      assert.deepEqual(openBytes(ciphertext,'test-format'),Buffer.from('same key'));
+    }
+    for(const invalid of ['a'.repeat(63),'g'.repeat(64),'{"k1":"weak"}']){
+      process.env.LETTER_ENCRYPTION_KEYS=invalid;
+      assert.equal(encryptionConfigurationStatus(),'keyring_invalid');
+    }
+    process.env.LETTER_ENCRYPTION_KEYS=testKey;
+    process.env.LETTER_ENCRYPTION_ACTIVE_KEY='k2';
+    assert.equal(encryptionConfigurationStatus(),'active_key_unknown');
+  }finally{process.env.LETTER_ENCRYPTION_KEYS=prev;process.env.LETTER_ENCRYPTION_ACTIVE_KEY=active;}
+});
 check('configured keyring without write activation preserves legacy writes, reads previous ciphertext',()=>{
   delete process.env.LETTER_ENCRYPTION_WRITE_ENABLED;
   assert.equal(encryptionReady(),true);assert.equal(encryptionWritesEnabled(),false);

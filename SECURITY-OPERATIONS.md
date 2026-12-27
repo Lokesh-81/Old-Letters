@@ -20,7 +20,7 @@ No production database records are deleted or rewritten automatically.
    production URI for automated tests. Confirm data and GridFS counts on restore.
 4. Set a separately generated 32-byte hex key in the JSON keyring
    `LETTER_ENCRYPTION_KEYS` (for example, key ID `k1`), and
-   `LETTER_ENCRYPTION_ACTIVE_KEY=k1`. Save an encrypted, access-controlled offline
+   `LETTER_ENCRYPTION_ACTIVE_KEY=k1`. A single strict 64-character hex string is also accepted as k1; use JSON for rotation and retain old keys. Save an encrypted, access-controlled offline
    copy of the keyring independent of application/database credentials. Do not
    print keys, commit values, or send them by email. Retain retired keys for reads.
    Verify /api/health security configuration. Keep LETTER_ENCRYPTION_WRITE_ENABLED unset or 0 until backup and restore are verified. Then set it to 1 and redeploy. With writes enabled, new letter content, attachments,

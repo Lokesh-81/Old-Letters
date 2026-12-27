@@ -860,7 +860,21 @@ function getKeys() {
   const keys = /* @__PURE__ */ new Map();
   const raw = process.env.LETTER_ENCRYPTION_KEYS;
   if (!raw) return keys;
-  const parsed = JSON.parse(raw);
+  let input = raw.trim().replace(/^LETTER_ENCRYPTION_KEYS\s*=\s*/, "");
+  let parsed;
+  if (/^[0-9a-f]{64}$/i.test(input)) parsed = { k1: input };
+  else {
+    try {
+      parsed = JSON.parse(input);
+    } catch {
+      if (input.length < 2 || !(input.startsWith("'") && input.endsWith("'") || input.startsWith('"') && input.endsWith('"'))) throw Error("Invalid encryption keyring");
+      parsed = JSON.parse(input.slice(1, -1));
+    }
+    if (typeof parsed === "string") {
+      const inner = parsed.trim();
+      parsed = /^[0-9a-f]{64}$/i.test(inner) ? { k1: inner } : JSON.parse(inner);
+    }
+  }
   if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw Error("Invalid encryption keyring");
   for (const [id, value] of Object.entries(parsed)) {
     if (!/^[A-Za-z0-9_-]{1,32}$/.test(id) || typeof value !== "string" || !/^([0-9a-f]{64})$/i.test(value)) throw Error("Invalid encryption key");
