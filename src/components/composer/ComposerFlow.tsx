@@ -9,11 +9,14 @@ import { PostingCeremony } from './PostingCeremony';
 import { postLetter, submitUpiPayment, fetchPaymentConfig, normalizeApiError } from '../../lib/api';
 import { PaymentRecord } from '../../types/backend';
 import { RecordingStudio } from './RecordingStudio';
+import { OPEN_WHEN_PROMPTS, type ComposerSeed, type OpenWhenPrompt, workingDraftKey, serializeDraft, SEAL_STYLES, STAMP_STYLES, type SealStyle, type StampStyle } from '../../lib/correspondence';
 
 interface ComposerFlowProps {
   initialType?: LetterType;
   initialTemplateId?: string;
   initialStep?: ComposerStep;
+  seed?: ComposerSeed;
+  onWriteAnother?: () => void;
   onLetterPosted: (letter: Letter) => void;
   onPreviewRecipient: (letter: Letter) => void;
   onViewArchive: () => void;
@@ -23,6 +26,7 @@ interface ComposerFlowProps {
     email: string;
     fullName: string;
     role?: string;
+    emailVerified?: boolean;
   } | null;
   onRequestAuth?: (action: 'post' | 'write') => void;
 }
@@ -68,6 +72,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   initialType = 'LOVE',
   initialTemplateId,
   initialStep = 'compose',
+  seed,
+  onWriteAnother,
   onLetterPosted,
   onPreviewRecipient,
   onViewArchive,
@@ -76,6 +82,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   onRequestAuth,
 }) => {
   const reducedMotion = useReducedMotion();
+  const storageKey = workingDraftKey(String(currentUser?.id || 'anonymous'),seed?.slot);
   const [activeStep, setActiveStep] = useState<ComposerStep>(initialStep);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [isPosting, setIsPosting] = useState(false);
@@ -83,12 +90,12 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   const [postError, setPostError] = useState<string | null>(null);
   const [generatedDeliveryToken, setGeneratedDeliveryToken] = useState<string | undefined>(undefined);
   const [mobileView, setMobileView] = useState<'desk' | 'paper'>('desk');
-  const [saveIndicator, setSaveIndicator] = useState<'saved' | 'typing'>('saved');
+  const [saveIndicator, setSaveIndicator] = useState<'saved' | 'typing' | 'error'>('saved');
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [photoCaption, setPhotoCaption] = useState('');
   const [selectedTempoId, setSelectedTempoId] = useState<'48h' | '7d' | '30d' | 'custom'>('48h');
   const [customDateInput, setCustomDateInput] = useState('');
-  const [activeLetterCategory, setActiveLetterCategory] = useState<LetterCategory>('ROMANTIC');
+  const [activeLetterCategory, setActiveLetterCategory] = useState<LetterCategory>(initialType === 'OPEN WHEN' ? 'SPECIAL' : 'ROMANTIC');
 
   // Canonical Composer & Draft state definition preserving all workflow steps
   const [draft, setDraft] = useState<Letter & {
@@ -110,11 +117,12 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     const defaultDeliveryAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
 
     try {
-      const key='old_letters_working_draft:'+String(currentUser?.id||'anonymous');
+      const key=storageKey;
       const scoped=sessionStorage.getItem(key)||localStorage.getItem(key);
-      const raw=scoped||sessionStorage.getItem('old_letters_working_draft')||localStorage.getItem('old_letters_working_draft');
+      const raw=scoped||(!seed?.slot && (sessionStorage.getItem('old_letters_working_draft')||localStorage.getItem('old_letters_working_draft')));
       if(raw){
         const parsed=JSON.parse(raw);
+        delete parsed.passphrase;
         const owner=String(parsed.senderEmail||'').toLowerCase();
         if(scoped || (currentUser?.email && owner===currentUser.email.toLowerCase())){
           if(currentUser){parsed.senderName=currentUser.fullName||parsed.senderName;parsed.senderEmail=currentUser.email||parsed.senderEmail;}
@@ -135,8 +143,10 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       templateId: TEMPLATES.some(t => t.id === initialTemplateId) ? initialTemplateId! : '', // Stationery MUST be selected
       senderName: defaultSender,
       senderEmail: defaultEmail,
-      recipientName: '', // Recipient name starts empty (placeholder only)
-      recipientEmail: '', // Recipient email starts empty (placeholder only)
+      recipientName: seed?.recipientName || '',
+      recipientEmail: seed?.recipientEmail || '',
+      allowReply: seed?.allowReply || false,
+      openWhen: seed?.openWhen,
       letterDate: todayFormatted,
       greeting: '', // Greeting starts empty (placeholder only)
       content: '', // Composer starts empty
@@ -157,7 +167,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   const [personalMessageChoice, setPersonalMessageChoice] = useState<'LETTER_ONLY' | 'VOICE' | 'VIDEO'>(() => {
     if (draft.personalMessageType) return draft.personalMessageType;
     try {
-      const saved = sessionStorage.getItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
+      const saved = sessionStorage.getItem(storageKey+':enclosure');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed?.type) return parsed.type;
@@ -190,7 +200,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       };
     }
     try {
-      const saved = sessionStorage.getItem('old_letters_confirmed_payment');
+      const saved = sessionStorage.getItem(storageKey+':payment');
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -219,7 +229,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       };
     }
     try {
-      const saved = sessionStorage.getItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
+      const saved = sessionStorage.getItem(storageKey+':enclosure');
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -229,9 +239,9 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   useEffect(() => {
     try {
       if (confirmedPayment) {
-        sessionStorage.setItem('old_letters_confirmed_payment', JSON.stringify(confirmedPayment));
+        sessionStorage.setItem(storageKey+':payment', JSON.stringify(confirmedPayment));
       } else {
-        sessionStorage.removeItem('old_letters_confirmed_payment');
+        sessionStorage.removeItem(storageKey+':payment');
       }
     } catch {}
   }, [confirmedPayment]);
@@ -239,9 +249,9 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   useEffect(() => {
     try {
       if (personalMessageEnclosure) {
-        sessionStorage.setItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'), JSON.stringify(personalMessageEnclosure));
+        sessionStorage.setItem(storageKey+':enclosure', JSON.stringify(personalMessageEnclosure));
       } else {
-        sessionStorage.removeItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
+        sessionStorage.removeItem(storageKey+':enclosure');
       }
     } catch {}
   }, [personalMessageEnclosure]);
@@ -261,9 +271,9 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     setDraft((prev) => {
       const next = { ...prev, ...updates };
       try {
-        const serialized = JSON.stringify(next);
-        localStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
-        sessionStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
+        const serialized = serializeDraft(next);
+        localStorage.setItem(storageKey, serialized);
+        sessionStorage.setItem(storageKey, serialized);
       } catch {}
       return next;
     });
@@ -348,20 +358,30 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
   // Persist working draft to localStorage and sessionStorage so words are never lost
   useEffect(() => {
+    if (isPosting) return;
     setSaveIndicator('typing');
     try {
-      const serialized = JSON.stringify(draft);
-      localStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
-      sessionStorage.setItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'), serialized);
-    } catch {}
+      const serialized = serializeDraft(draft);
+      localStorage.setItem(storageKey, serialized);
+      sessionStorage.setItem(storageKey, serialized);
+    } catch {setSaveIndicator('error'); return;}
     const timer = setTimeout(() => {
       setSaveIndicator('saved');
     }, 500);
     return () => clearTimeout(timer);
   }, [
+    storageKey,
+    isPosting,
+    draft.sealStyle,
+    draft.stampStyle,
+    draft.allowReply,
+    draft.openWhen,
+    draft.verificationMethod,
+    draft.attachments,
     draft.content,
     draft.greeting,
     draft.signoff,
+    draft.signature,
     draft.senderName,
     draft.recipientName,
     draft.recipientEmail,
@@ -537,8 +557,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
     // IMPORTANT PRODUCT RULE: Must be authenticated to post a letter
     if (!currentUser) {
       try {
-        localStorage.setItem('old_letters_working_draft:anonymous', JSON.stringify(draft));
-        sessionStorage.setItem('old_letters_working_draft:anonymous', JSON.stringify(draft));
+        localStorage.setItem('old_letters_working_draft:anonymous', serializeDraft(draft));
+        sessionStorage.setItem('old_letters_working_draft:anonymous', serializeDraft(draft));
       } catch {}
       if (onRequestAuth) {
         onRequestAuth('post');
@@ -566,6 +586,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       return;
     }
 
+    if (draft.type === 'OPEN WHEN' && !draft.openWhen) {setPostError('Choose an Open When moment in the writing step.');return;}
     if (!draft.content || draft.content.trim().length < 5) {
       setPostError('Letter body content must be meaningful (at least 5 characters).');
       goToStep('compose');
@@ -581,6 +602,10 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
       const result = await postLetter({
         type: draft.type,
+        allowReply: draft.allowReply === true,
+        openWhen: draft.type === 'OPEN WHEN' ? draft.openWhen : undefined,
+        sealStyle: draft.sealStyle,
+        stampStyle: draft.stampStyle,
         templateId: draft.templateId,
         senderName,
         senderEmail,
@@ -589,6 +614,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
         greeting: draft.greeting || (draft.recipientName?.trim() ? `Dear ${draft.recipientName.trim()},` : 'Dear Recipient,'),
         content: draft.content,
         signoff: draft.signoff,
+        signature: draft.signature,
         verificationMethod: draft.verificationMethod,
         passphrase: draft.passphrase,
         scheduledDeliveryAt: draft.selectedTempoId === '48h' || draft.waitingHours === 48 ? undefined : draft.scheduledDeliveryAt,
@@ -606,6 +632,9 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
       const finalized: Letter = {
         ...draft,
+        ...result.letter,
+        passphrase: undefined,
+        deliveryToken: result.deliveryToken,
         id: result.letter.id,
         trackingCode: result.trackingCode,
         senderName,
@@ -616,12 +645,13 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       };
 
       try {
-        localStorage.removeItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'));
-        sessionStorage.removeItem('old_letters_working_draft:'+String(currentUser?.id||'anonymous'));
-        sessionStorage.removeItem('old_letters_confirmed_payment');
-        sessionStorage.removeItem('old_letters_enclosure:'+String(currentUser?.id||'anonymous'));
+        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey+':payment');
+        sessionStorage.removeItem(storageKey+':enclosure');
       } catch {}
 
+      setDraft(prev=>({...prev,...finalized,selectedTempoId:prev.selectedTempoId}));
       setGeneratedDeliveryToken(result.deliveryToken);
       onLetterPosted(finalized);
       setIsPosting(true);
@@ -641,8 +671,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
         onPreviewRecipient={onPreviewRecipient}
         onViewArchive={onViewArchive}
         onWriteAnother={() => {
-          setIsPosting(false);
-          goToStep('compose');
+          if (onWriteAnother) onWriteAnother();
+          else onCancel();
         }}
       />
     );
@@ -700,7 +730,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                 saveIndicator === 'saved' ? 'bg-teal-700' : 'bg-amber-500 animate-pulse'
               }`}
             />
-            <span>{saveIndicator === 'saved' ? 'Inscribed' : 'Inscribing...'}</span>
+            <span>{saveIndicator === 'saved' ? 'Saved on this device' : saveIndicator === 'error' ? 'Draft not saved — storage unavailable' : 'Saving…'}</span>
           </div>
           <span>·</span>
           <span>{wordCount} words</span>
@@ -820,6 +850,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                   }
                   content={draft.content}
                   signoff={draft.signoff}
+                  signature={draft.signature}
                   senderName={draft.senderName || 'Your Name'}
                   recipientName={draft.recipientName || 'Recipient Name'}
                   attachments={draft.attachments}
@@ -946,6 +977,20 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                   </div>
                 </div>
 
+                {draft.type === 'OPEN WHEN' && (
+                  <div className="rounded-sm border border-[#eae4da] bg-[#f8f5ee] p-4 space-y-2">
+                    <label htmlFor="open-when" className="font-serif text-xl text-teal-950">Open when…</label>
+                    <select id="open-when" value={draft.openWhen || ''} onChange={e => updateDraft({openWhen:(e.target.value || undefined) as OpenWhenPrompt})} className="w-full bg-white border border-stone-300 p-3 text-sm">
+                      <option value="">Choose a moment</option>
+                      {OPEN_WHEN_PROMPTS.map(prompt => <option key={prompt} value={prompt}>{prompt}</option>)}
+                    </select>
+                    <p className="text-xs text-stone-600">Your letter follows the usual delivery schedule. The recipient chooses when the moment is right to read it.</p>
+                  </div>
+                )}
+                <label className="flex items-start gap-3 rounded-sm border border-[#eae4da] bg-white p-4">
+                  <input type="checkbox" checked={draft.allowReply === true} disabled={!currentUser?.emailVerified} onChange={e => updateDraft({allowReply:e.target.checked})} className="mt-1 accent-teal-900" />
+                  <span><span className="block text-sm font-medium text-teal-950">Enable Pen Pal replies</span><span className="block text-xs text-stone-600 mt-1">After delivery, the verified recipient can see your email and write back. {!currentUser?.emailVerified && 'Sign in with a verified email to enable.'}</span></span>
+                </label>
                 <div className="space-y-2">
                   <label className="block text-[11px] font-mono text-stone-500 uppercase tracking-wider">
                     Salutation Greeting
@@ -999,6 +1044,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                   </div>
                 </div>
 
+                <label className="block space-y-1"><span className="text-[11px] font-mono text-stone-500 uppercase tracking-wider">Personal signature (optional)</span><input maxLength={100} value={draft.signature || ''} onChange={e=>updateDraft({signature:e.target.value})} placeholder="Sign your letter…" className="w-full rounded-sm border border-stone-300 bg-white px-4 py-3 text-2xl text-teal-950" style={{fontFamily:'cursive'}}/><span className="text-xs text-stone-500">Typeset like handwriting on the letter. Your verified account name remains the sender identity.</span></label>
                 {/* Enclosures Toolbar */}
                 <div className="pt-2 border-t border-[#eae4da] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -1056,6 +1102,14 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                 exit="exit"
                 className="space-y-6"
               >
+                <div className="rounded-sm border border-[#eae4da] bg-white p-4 space-y-4">
+                  <h3 className="font-serif text-xl text-teal-950">Your envelope</h3>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <label className="text-sm text-teal-950">Wax seal<select className="block w-full border border-stone-300 p-2 mt-1 capitalize" value={draft.sealStyle || 'classic'} onChange={e=>updateDraft({sealStyle:e.target.value as SealStyle})}>{SEAL_STYLES.map(s=><option key={s} value={s}>{s}</option>)}</select></label>
+                    <label className="text-sm text-teal-950">Postage stamp<select className="block w-full border border-stone-300 p-2 mt-1 capitalize" value={draft.stampStyle || 'classic'} onChange={e=>updateDraft({stampStyle:e.target.value as StampStyle})}>{STAMP_STYLES.map(s=><option key={s} value={s}>{s}</option>)}</select></label>
+                  </div>
+                  <div className="flex justify-center overflow-hidden py-4"><EnvelopeObject size="sm" template={activeTemplate} recipientName={draft.recipientName || 'Recipient'} senderName={draft.senderName} date={draft.letterDate} sealStyle={draft.sealStyle} stampStyle={draft.stampStyle}/></div>
+                </div>
                 <StationeryGallery
                   selectedTemplateId={draft.templateId}
                   onSelectTemplate={(tpl) => updateDraft({ templateId: tpl.id })}

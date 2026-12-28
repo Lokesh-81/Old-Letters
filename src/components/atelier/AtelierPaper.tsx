@@ -11,6 +11,7 @@ interface Props {
   content?: string;
   signoff?: string;
   senderName?: string;
+  signature?: string;
   recipientName?: string;
   attachments?: LetterAttachment[];
   className?: string;
@@ -26,7 +27,7 @@ interface Props {
 /** A print composition shared by the gallery, real composer and received letter.
  *  User-provided words are normal React text nodes, never interpreted as HTML.
  */
-export function AtelierPaper({ template, mini = false, date = '', greeting = '', content = '', signoff = '', senderName = '', recipientName = '', attachments = [], className = '', isEditing = false, onDateChange, onGreetingChange, onContentChange, onSignoffChange, onSenderChange, onUploadPhoto }: Props) {
+export function AtelierPaper({ template, mini = false, date = '', greeting = '', content = '', signoff = '', senderName = '', signature, recipientName = '', attachments = [], className = '', isEditing = false, onDateChange, onGreetingChange, onContentChange, onSignoffChange, onSenderChange, onUploadPhoto }: Props) {
   const [layout, opening, sample, closing, title] = atelierDesigns[template.id] || atelierDesigns['ivory-classic'];
   const actualGreeting = mini ? opening : greeting || (recipientName ? `Dear ${recipientName},` : 'Dear Recipient,');
   const actualSender = mini ? 'Alex' : senderName || 'Your Name';
@@ -40,7 +41,7 @@ export function AtelierPaper({ template, mini = false, date = '', greeting = '',
     {isEditing ? <textarea aria-label="Your letter" className="letter-copy ap-edit" rows={7} value={content} placeholder="Write your letter…" onChange={e => onContentChange?.(e.target.value)} /> : <div className="letter-copy">{actualBody || <span className="ap-placeholder">Your words will appear here.</span>}</div>}
     {!mini && attachments.length > 0 && <div className="ap-attachments">{attachments.map(att => <figure key={att.id}><img src={att.url} alt={att.caption || 'Attached keepsake'} referrerPolicy="no-referrer" loading="lazy" decoding="async" />{att.caption && <figcaption>{att.caption}</figcaption>}</figure>)}</div>}
     {isEditing && onUploadPhoto && <button type="button" className="ap-upload" onClick={onUploadPhoto}>Enclose photo</button>}
-    <div className="signoff">{isEditing ? <><input className="ap-edit" aria-label="Signoff" value={signoff} onChange={e => onSignoffChange?.(e.target.value)} placeholder="With affection," /><input className="ap-edit" aria-label="Sender name" value={senderName} onChange={e => onSenderChange?.(e.target.value)} placeholder="Your name" /></> : <>{actualSignoff && <>{actualSignoff}<br /></>}<i>{actualSender}</i></>}</div>
+    <div className="signoff">{isEditing ? <><input className="ap-edit" aria-label="Signoff" value={signoff} onChange={e => onSignoffChange?.(e.target.value)} placeholder="With affection," /><input className="ap-edit" aria-label="Sender name" value={senderName} onChange={e => onSenderChange?.(e.target.value)} placeholder="Your name" /></> : <>{actualSignoff && <>{actualSignoff}<br /></>}<i style={signature?{fontFamily:'cursive',fontSize:'1.35em'}:undefined}>{!mini&&signature?signature:actualSender}</i></>}</div>
   </div>;
   const h = (v = title, cl = 'ap-title') => <div className={cl}>{v}</div>;
   const art = (n: number, cl = '') => <div className={`ap-art art-${n} ${cl}`} aria-hidden="true" />;

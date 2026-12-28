@@ -2,6 +2,7 @@ import React from 'react';
 import { WaxSeal } from './WaxSeal';
 import { LetterTemplate } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
+import { SEAL_DECOR, STAMP_DECOR, type SealStyle, type StampStyle } from '../../lib/correspondence';
 
 interface EnvelopeObjectProps {
   templateId?: string;
@@ -13,6 +14,8 @@ interface EnvelopeObjectProps {
   isSealed?: boolean;
   sealColor?: string;
   sealEmblem?: string;
+  sealStyle?: SealStyle;
+  stampStyle?: StampStyle;
   interactiveSeal?: boolean;
   onSealClick?: () => void;
   className?: string;
@@ -31,6 +34,8 @@ export const EnvelopeObject: React.FC<EnvelopeObjectProps> = ({
   isSealed = true,
   sealColor,
   sealEmblem,
+  sealStyle,
+  stampStyle,
   interactiveSeal = false,
   onSealClick,
   className = '',
@@ -57,8 +62,10 @@ export const EnvelopeObject: React.FC<EnvelopeObjectProps> = ({
 
   const t = customTemplate || TEMPLATES.find((tpl) => tpl.id === normalizedId) || TEMPLATES[0];
 
-  const effectiveSealColor = sealColor || t.waxSealStyle?.color || (t as any).sealColor || '#5c1d24';
-  const effectiveSealEmblem = sealEmblem || t.waxSealStyle?.emblem || (t as any).sealEmblem || '❦';
+  const adornment = sealStyle ? SEAL_DECOR[sealStyle] : undefined;
+  const stamp = stampStyle ? STAMP_DECOR[stampStyle] : undefined;
+  const effectiveSealColor = adornment?.color || sealColor || t.waxSealStyle?.color || (t as any).sealColor || '#5c1d24';
+  const effectiveSealEmblem = adornment?.emblem || sealEmblem || t.waxSealStyle?.emblem || (t as any).sealEmblem || '❦';
   const envelopeBg = t.envelopeStyle?.bgColor || (t as any).envelopeBg || '#ede7dc';
   const envelopeFlapBg = t.envelopeStyle?.flapColor || (t as any).envelopeFlapBg || '#dfd7ca';
 
@@ -223,9 +230,9 @@ export const EnvelopeObject: React.FC<EnvelopeObjectProps> = ({
                     isMidnight ? 'text-[#c9a84e]' : 'text-stone-600'
                   }`}
                 >
-                  {isAirMail ? (waitingHours && waitingHours !== 48 ? `AERO POST ${waitingHours}H` : 'AERO POST 48') : isMidnight ? 'NOCTURNE' : 'POST RESTANTE'}
+                  {stamp?.label || (isAirMail ? (waitingHours && waitingHours !== 48 ? `AERO POST ${waitingHours}H` : 'AERO POST 48') : isMidnight ? 'NOCTURNE' : 'POST RESTANTE')}
                 </div>
-                <div className="text-xs font-mono font-semibold">{date}</div>
+                <div className="text-xs font-mono font-semibold">{stamp?.symbol && <span aria-hidden="true" className="mr-1">{stamp.symbol}</span>}{date}</div>
               </div>
             )}
           </div>

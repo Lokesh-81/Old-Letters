@@ -918,3 +918,23 @@ export async function unsubscribeFromNewsletter(
   });
   return safeParseJson(res, 'Failed to process unsubscribe request.');
 }
+
+
+// Private correspondence and active sessions.
+export async function preparePenPalReply(token: string): Promise<{recipientName:string;recipientEmail:string}> {
+  const res = await apiFetch('/correspondence/reply-target', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+  const data=await safeParseJson<{success:boolean;recipientName:string;recipientEmail:string;error?:string}>(res,'Could not prepare a reply.');
+  if(!res.ok || !data.success) throw Error(data.error || 'Reply unavailable.');
+  return data;
+}
+export type BureauSession = {id:string;device?:string;current:boolean;createdAt:string;expiresAt:string};
+export async function listBureauSessions():Promise<BureauSession[]> {
+  const res=await apiFetch('/auth/sessions');
+  const data=await safeParseJson<{success:boolean;sessions:BureauSession[];error?:string}>(res,'Could not load sessions.');
+  if(!res.ok || !data.success)throw Error(data.error||'Could not load sessions.');
+  return data.sessions;
+}
+export async function revokeBureauSession(id:string) {
+  const res=await apiFetch('/auth/sessions/'+encodeURIComponent(id),{method:'DELETE'});
+  if(!res.ok)throw Error('Could not revoke this session.');
+}

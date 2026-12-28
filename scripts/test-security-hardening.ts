@@ -244,6 +244,37 @@ try{
  assert.equal((await req('/api/delivery/token/'+token)).status,404);
  assert.equal((await req('/api/delivery/media/'+token)).status,404);
  check('legacy aliases require proof; revocation applies to letters and media',()=>{});
+ // Pen Pal is opt-in; sender address is never exposed on public bearer-link responses.
+ const replyId=new ObjectId(),replyToken=crypto.randomBytes(32).toString('hex'),replyHash=crypto.createHash('sha256').update(replyToken).digest('hex');
+ await db.collection('letters').insertOne({_id:replyId,senderId:new ObjectId(),senderEmail:'penpal-fixture@example.com',senderName:'Pen Pal Fixture',recipientEmail:email,recipientName:'Recipient',trackingCode:'PENPAL-TEST',status:'SCHEDULED',deliveryDate:new Date(now+3600000),createdAt:new Date(now-2*86400000),recipientVerificationMethod:'open',allowReply:true,letterType:'OPEN WHEN',openWhen:'you miss me',sealStyle:'forest',stampStyle:'botanical',...protectLetterFields(replyId.toString(),{salutation:'Dear friend,',body:'Opted-in correspondence.',signoff:'Yours',attachments:[]})});
+ await db.collection('letterRecipients').insertOne({letterId:replyId,email,displayName:'Recipient',verificationMethod:'open'});
+ await db.collection('deliveryTokens').insertOne({letterId:replyId,rawToken:protectDeliveryToken(replyToken,replyId.toString()),tokenHash:replyHash,expiresAt:new Date(now+86400000)});
+ assert.equal((await req('/api/correspondence/reply-target',{token:replyToken})).status,401);
+ await db.collection('users').updateOne({_id:new ObjectId(signup.data.user.id)},{$set:{emailVerified:true}});
+ assert.equal((await req('/api/correspondence/reply-target',{token:replyToken},{Cookie:cookie})).status,403);
+ await db.collection('letters').updateOne({_id:replyId},{$set:{deliveryDate:new Date(now-1000),status:'DELIVERED'}});
+ assert.equal((await req('/api/correspondence/reply-target',{token:replyToken},{Cookie:other.cookie!})).status,403);
+ const publicReply=await req('/api/delivery/token/'+replyToken);
+ assert.equal(publicReply.status,200);assert(!JSON.stringify(publicReply.data).includes('penpal-fixture@example.com'));
+ assert.equal(publicReply.data.letter.openWhen,'you miss me');assert.equal(publicReply.data.letter.sealStyle,'forest');assert.equal(publicReply.data.letter.stampStyle,'botanical');
+ const permittedReply=await req('/api/correspondence/reply-target',{token:replyToken},{Cookie:cookie});
+ assert.equal(permittedReply.status,200,JSON.stringify(permittedReply.data));assert.equal(permittedReply.data.recipientEmail,'penpal-fixture@example.com');
+ await db.collection('letters').updateOne({_id:replyId},{$set:{allowReply:false}});
+ assert.equal((await req('/api/correspondence/reply-target',{token:replyToken},{Cookie:cookie})).status,403);
+ await db.collection('letters').updateOne({_id:replyId},{$set:{allowReply:true,recipientVerificationMethod:'otp'}});
+ await db.collection('letterRecipients').updateOne({letterId:replyId},{$set:{verificationMethod:'otp'}});
+ assert.equal((await req('/api/correspondence/reply-target',{token:replyToken},{Cookie:cookie})).status,403);
+ check('Pen Pal requires verified intended recipient, delivery, opt-in, and recipient verification; public links omit sender email',()=>{});
+ const {serializeDraft,readLocalDrafts,workingDraftKey,buildPenPalGroups,isOpenWhenPrompt}=await import('../src/lib/correspondence');
+ check('draft serialization omits passphrases and separates user and draft slots',()=>{
+   assert(!serializeDraft({content:'unsent letter',passphrase:'never-store-this'}).includes('never-store-this'));
+   assert.notEqual(workingDraftKey('user-a','first'),workingDraftKey('user-a','second'));
+   assert.notEqual(workingDraftKey('user-a','first'),workingDraftKey('user-b','first'));
+ });
+ check('Open When prompts reject arbitrary markup and Pen Pal groups require opt-in',()=>{
+   assert(isOpenWhenPrompt('you miss me'));assert(!isOpenWhenPrompt('<script>'));
+   assert.equal(buildPenPalGroups([{id:'1',recipientEmail:'fixture@example.com',recipientName:'Fixture',type:'LOVE',status:'DELIVERED'} as any],[]).length,0);
+ });
  assert.equal((await req('/api/auth/logout',{}, {Cookie:cookie})).status,200);
  assert.equal((await req('/api/auth/me',undefined,{Cookie:cookie})).data.authenticated,false);
  check('logout revokes server-side session, not only browser cookie',()=>{});

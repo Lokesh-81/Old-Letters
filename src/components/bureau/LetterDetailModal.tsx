@@ -1,6 +1,7 @@
 import React from 'react';
 import { Letter } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
+import { printLetter } from '../../lib/print-letter';
 
 interface LetterDetailModalProps {
   isOpen: boolean;
@@ -100,6 +101,7 @@ export const LetterDetailModal: React.FC<LetterDetailModalProps> = ({
               </h2>
             </div>
           </div>
+          <button type="button" onClick={()=>printLetter(letter)} className="rounded-sm border border-stone-300 px-3 py-2 text-xs text-teal-950">Print / Save PDF</button>
           <button
             type="button"
             onClick={onClose}

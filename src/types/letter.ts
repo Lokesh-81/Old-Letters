@@ -1,3 +1,4 @@
+import type { OpenWhenPrompt, SealStyle, StampStyle } from '../lib/correspondence';
 export type LetterCategory =
   | 'ROMANTIC'
   | 'PERSONAL'
@@ -180,6 +181,9 @@ export interface RecipientMetadata {
   remainingHours: number;
   templateId?: string;
   postmarkCity?: string;
+  sealStyle?: SealStyle;
+  stampStyle?: StampStyle;
+  openWhen?: OpenWhenPrompt;
   postalTempoLabel?: string;
   errorNotice?: string;
 }
@@ -199,6 +203,7 @@ export interface Letter {
   greeting: string;
   content: string;
   signoff: string;
+  signature?: string;
   attachments: LetterAttachment[];
   verificationMethod: 'otp' | 'passphrase' | 'open';
   passphrase?: string;
@@ -217,4 +222,8 @@ export interface Letter {
   currency?: string;
   upiReference?: string;
   timeline?: any[];
+  allowReply?: boolean;
+  openWhen?: OpenWhenPrompt;
+  sealStyle?: SealStyle;
+  stampStyle?: StampStyle;
 }

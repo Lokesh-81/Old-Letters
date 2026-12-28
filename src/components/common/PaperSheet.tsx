@@ -12,6 +12,7 @@ interface PaperSheetProps {
   content: string;
   signoff?: string;
   senderName?: string;
+  signature?: string;
   recipientName?: string;
   attachments?: LetterAttachment[];
   className?: string;
@@ -33,6 +34,7 @@ export const PaperSheet: React.FC<PaperSheetProps> = ({
   content,
   signoff = 'With affection,',
   senderName = 'Your Name',
+  signature,
   recipientName = 'Recipient Name',
   attachments = [],
   className = '',
@@ -105,7 +107,7 @@ export const PaperSheet: React.FC<PaperSheetProps> = ({
 
   if (atelierDesigns[t.id] && !showReverseSide) {
     return <AtelierPaper template={t} date={date} greeting={isEditing ? greeting : effectiveGreeting} content={content}
-      signoff={signoff} senderName={isEditing ? senderName : effectiveSender} recipientName={effectiveRecipient}
+      signoff={signoff} signature={signature} senderName={isEditing ? senderName : effectiveSender} recipientName={effectiveRecipient}
       attachments={attachments} className={className} isEditing={isEditing}
       onDateChange={onDateChange} onGreetingChange={onGreetingChange} onContentChange={onContentChange}
       onSignoffChange={onSignoffChange} onSenderChange={onSenderChange} onUploadPhoto={onUploadPhoto} />;

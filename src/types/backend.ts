@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LetterType } from './letter';
+import { OPEN_WHEN_PROMPTS, SEAL_STYLES, STAMP_STYLES, type OpenWhenPrompt } from '../lib/correspondence';
 
 // Minimum waiting hours: strictly 48 hours
 export const MIN_DELIVERY_HOURS = 48;
@@ -32,6 +33,7 @@ export const CreateLetterSchema = z.object({
   greeting: z.string().trim().min(1, 'Salutation greeting is required'),
   content: z.string().trim().min(5, 'Letter body content must be meaningful (at least 5 characters)'),
   signoff: z.string().trim().min(1, 'Signoff is required'),
+  signature: z.string().trim().max(100).optional(),
   verificationMethod: z.enum(['otp', 'passphrase', 'open']).default('open'),
   passphrase: z.string().optional(),
   scheduledDeliveryAt: z.string().optional().nullable(),
@@ -45,6 +47,10 @@ export const CreateLetterSchema = z.object({
   mediaStorageKey: z.string().optional().nullable(),
   mediaStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'DELETED']).optional(),
   personalMessage: z.any().optional(),
+  allowReply: z.boolean().optional(),
+  openWhen: z.enum(OPEN_WHEN_PROMPTS).optional(),
+  sealStyle: z.enum(SEAL_STYLES).optional(),
+  stampStyle: z.enum(STAMP_STYLES).optional(),
 });
 
 export type CreateLetterInput = z.infer<typeof CreateLetterSchema>;
@@ -165,6 +171,9 @@ export interface ReceivedLetterSummary {
   canOpen: boolean;
   deliveryToken?: string;
   sealedMessage?: string;
+  allowReply?: boolean;
+  openWhen?: OpenWhenPrompt;
+  correspondentEmail?: string;
   postmarkCity?: string;
   verificationMethod?: string;
 }

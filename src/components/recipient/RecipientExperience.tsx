@@ -3,7 +3,8 @@ import { Letter, RecipientMetadata } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
 import { EnvelopeObject } from '../common/EnvelopeObject';
 import { PaperSheet } from '../common/PaperSheet';
-import { PaperRevealAnimation } from './PaperRevealAnimation';
+import { ThreeLetterReveal } from './ThreeLetterReveal';
+import { printLetter } from '../../lib/print-letter';
 import { getDeliveryMeta, requestOtp, verifyRecipientAccess } from '../../lib/api';
 import { Clock, Lock, ShieldCheck, Mail, KeyRound } from 'lucide-react';
 
@@ -121,13 +122,8 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
     setRemainingSeconds(computeRemainingSeconds());
   }, [computeRemainingSeconds]);
 
-  // Initial stage derived from actual letter & arrival state
-  const [stage, setStage] = useState<'sealed' | 'unsealing' | 'reading' | 'reveal' | 'parlour'>(() => {
-    if ((initialLetter?.content || activeLetter?.content) && isArrived) {
-      return 'reading';
-    }
-    return 'sealed';
-  });
+  // Even a delivered, authenticated letter starts with an explicit opening ceremony.
+  const [stage, setStage] = useState<'sealed' | 'unsealing' | 'reading' | 'reveal' | 'parlour'>('sealed');
 
   // Verification states
   const [showVerificationPrompt, setShowVerificationPrompt] = useState(() => {
@@ -140,13 +136,6 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
   const [isRequestingOtp, setIsRequestingOtp] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationError, setVerificationError] = useState<string | null>(null);
-
-  // Transition to reading view as soon as letter content arrives
-  useEffect(() => {
-    if ((activeLetter?.content || initialLetter?.content) && isArrived) {
-      setStage('reading');
-    }
-  }, [activeLetter?.content, initialLetter?.content, isArrived]);
 
   const templateId = currentLetter?.templateId || effectiveMeta?.templateId || 'ivory';
   const template = TEMPLATES.find((t) => t.id === templateId) || TEMPLATES[0];
@@ -203,7 +192,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
       setStage('unsealing');
       setTimeout(() => {
         setStage('reading');
-      }, 850);
+      }, 1750);
     } catch (err: any) {
       setVerificationError(err.message || 'Failed to unseal letter. Please try again.');
     } finally {
@@ -234,13 +223,8 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
               }
               if (res.isArrived) {
                 clearInterval(interval);
-                if (res.letter?.content) {
-                  setStage('reading');
-                } else if (res.metadata.verificationMethod === 'open') {
-                  handleDirectUnseal();
-                } else {
-                  setShowVerificationPrompt(true);
-                }
+                setStage('sealed');
+                if (!res.letter?.content && res.metadata.verificationMethod !== 'open') setShowVerificationPrompt(true);
               }
             })
             .catch(() => {
@@ -298,15 +282,6 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
     }
   }, [isArrived, verificationMethod, activeLetter?.content]);
 
-  // Automatically unseal if delivered and open verification but content not yet loaded
-  const unsealTriggeredRef = useRef(false);
-  useEffect(() => {
-    if (isArrived && verificationMethod === 'open' && !activeLetter?.content && !unsealTriggeredRef.current && !isVerifying && !verificationError) {
-      unsealTriggeredRef.current = true;
-      handleDirectUnseal();
-    }
-  }, [isArrived, verificationMethod, activeLetter?.content, isVerifying, verificationError, handleDirectUnseal]);
-
   const handleOpenEnvelope = () => {
     // If still in transit, opening is strictly forbidden
     if (isSealedInTransit) {
@@ -318,7 +293,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
       setStage('unsealing');
       setTimeout(() => {
         setStage('reading');
-      }, 850);
+      }, 1750);
       return;
     }
 
@@ -543,6 +518,8 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
               recipientName={recipientDisplayName}
               senderName={senderDisplayName}
               date={effectiveMeta?.deliveryDate ? new Date(effectiveMeta.deliveryDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'In Transit'}
+              sealStyle={effectiveMeta?.sealStyle || activeLetter?.sealStyle}
+              stampStyle={effectiveMeta?.stampStyle || activeLetter?.stampStyle}
               sealColor={template.waxSealStyle?.color}
               sealEmblem={template.waxSealStyle?.emblem}
               isSealed={true}
@@ -611,7 +588,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                   DISPATCH REF: {trackingCode}
                 </span>
                 <h1 className="font-serif text-4xl sm:text-6xl text-teal-900 font-light">
-                  A letter has arrived.
+                  {(effectiveMeta?.openWhen || activeLetter?.openWhen) ? 'Open when ' + (effectiveMeta?.openWhen || activeLetter?.openWhen) : 'A letter has arrived.'}
                 </h1>
                 <p className="text-stone-600 font-serif italic text-lg sm:text-xl">
                   From {senderDisplayName} · For {recipientDisplayName}
@@ -693,7 +670,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                         Cipher Passphrase
                       </label>
                       <input
-                        type="text"
+                        type="password"
                         autoFocus
                         value={enteredPassphrase}
                         onChange={(e) => {
@@ -731,7 +708,9 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                     recipientName={recipientDisplayName}
                     senderName={senderDisplayName}
                     date={activeLetter?.letterDate || new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                    sealColor={template.waxSealStyle?.color}
+                    sealStyle={effectiveMeta?.sealStyle || activeLetter?.sealStyle}
+              stampStyle={effectiveMeta?.stampStyle || activeLetter?.stampStyle}
+              sealColor={template.waxSealStyle?.color}
                     sealEmblem={template.waxSealStyle?.emblem}
                     isSealed={true}
                     interactiveSeal={true}
@@ -773,7 +752,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
               </div>
 
               <div className="w-full flex justify-center items-center py-2">
-                <PaperRevealAnimation
+                <ThreeLetterReveal
                   greeting={activeLetter?.greeting}
                   content={activeLetter?.content}
                   senderName={senderDisplayName}
@@ -806,6 +785,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
 
               {/* Archival Paper Sheet */}
               <div className="w-full flex justify-center shadow-paper-lg">
+                {activeLetter.openWhen && <p className="text-center font-serif italic text-xl text-teal-900 mb-4">Open when {activeLetter.openWhen}</p>}
                 <PaperSheet
                   template={template}
                   templateId={activeLetter.templateId}
@@ -814,6 +794,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                   content={activeLetter.content}
                   signoff={activeLetter.signoff}
                   senderName={activeLetter.senderName}
+                  signature={activeLetter.signature}
                   recipientName={activeLetter.recipientName}
                   attachments={activeLetter.attachments}
                   isEditing={false}
@@ -906,7 +887,8 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                   MEET THEM →
                 </button>
 
-                {onReply && (
+                <button type="button" onClick={()=>printLetter(activeLetter)} className="px-6 py-4 border border-stone-300 text-teal-950 text-xs">Print / Save PDF</button>
+                {onReply && activeLetter.allowReply && (
                   <button
                     type="button"
                     onClick={() => onReply(activeLetter)}

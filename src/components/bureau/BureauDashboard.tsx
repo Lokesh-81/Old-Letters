@@ -14,8 +14,10 @@ import {
 } from '../../lib/api';
 import { LetterDetailModal } from './LetterDetailModal';
 import { PaymentDetailModal } from './PaymentDetailModal';
+import { PenPalDesk, OpenWhenDesk, CalendarDesk, DraftDesk, SessionDesk } from './CorrespondenceDesk';
+import type { ComposerSeed } from '../../lib/correspondence';
 
-export type BureauTab = 'overview' | 'sent' | 'received' | 'payments' | 'settings' | 'legal';
+export type BureauTab = 'overview' | 'sent' | 'received' | 'pen-pal' | 'open-when' | 'calendar' | 'drafts' | 'payments' | 'settings' | 'legal';
 
 interface BureauDashboardProps {
   initialTab?: BureauTab;
@@ -37,6 +39,7 @@ interface BureauDashboardProps {
   } | null;
   onNavigateHome: () => void;
   onNavigateWrite: () => void;
+  onComposeSpecial: (seed: ComposerSeed) => void;
   onNavigateTerms: () => void;
   onNavigatePrivacy: () => void;
   onOpenRecipientMode: (letter: Letter, deliveryToken?: string) => void;
@@ -49,6 +52,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
   currentUser,
   onNavigateHome,
   onNavigateWrite,
+  onComposeSpecial,
   onNavigateTerms,
   onNavigatePrivacy,
   onOpenRecipientMode,
@@ -426,6 +430,10 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
               { id: 'overview' as const, label: 'Overview', icon: '📜' },
               { id: 'sent' as const, label: `Sent Letters (${stats.sentCount})`, icon: '✉️' },
               { id: 'received' as const, label: `Received Letters (${stats.receivedCount})`, icon: '📬' },
+              { id: 'pen-pal' as const, label: 'Pen Pal', icon: '✉' },
+              { id: 'open-when' as const, label: 'Open When', icon: '♡' },
+              { id: 'calendar' as const, label: 'Calendar', icon: '▦' },
+              { id: 'drafts' as const, label: 'Drafts', icon: '✎' },
               { id: 'payments' as const, label: `Payment History (${payments.length})`, icon: '💳' },
               { id: 'settings' as const, label: 'Settings', icon: '⚙️' },
               { id: 'legal' as const, label: 'Privacy & Security', icon: '⚖️' },
@@ -942,6 +950,29 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
             {/* ============================================================ */}
             {/* 4. PAYMENT HISTORY TAB */}
             {/* ============================================================ */}
+            {currentUser && (['pen-pal','open-when','calendar','drafts'] as string[]).includes(activeTab) && (() => {
+              const props = {
+                sent: sentLetters, received: receivedLetters, userId: currentUser.id,
+                verified: currentUser.emailVerified === true, onCompose:onComposeSpecial,
+                onSent:setSelectedSentLetter,
+                onReceived:(rcv:ReceivedLetterSummary) => {
+                  if (!rcv.deliveryToken) {setErrorMsg('Delivery link is not available.');return;}
+                  onOpenRecipientMode({
+                    id:rcv.id, trackingCode:rcv.trackingCode, deliveryToken:rcv.deliveryToken,
+                    type:rcv.letterType as Letter['type'], templateId:rcv.templateId, senderName:rcv.senderName,
+                    senderEmail:'', recipientName:currentUser.fullName, recipientEmail:currentUser.email,
+                    letterDate:rcv.letterDate, greeting:'', content:'', signoff:'', attachments:[],
+                    postedAt:rcv.postedAt || '', scheduledDeliveryAt:rcv.scheduledDeliveryAt || '',
+                    waitingHours:48, verificationMethod:(rcv.verificationMethod || 'otp') as Letter['verificationMethod'],
+                    status:rcv.canOpen?'DELIVERED':'IN TRANSIT'
+                  },rcv.deliveryToken);
+                },
+              };
+              if(activeTab==='pen-pal')return <PenPalDesk {...props}/>;
+              if(activeTab==='open-when')return <OpenWhenDesk {...props}/>;
+              if(activeTab==='calendar')return <CalendarDesk {...props}/>;
+              return <DraftDesk {...props}/>;
+            })()}
             {activeTab === 'payments' && (
               <div className="space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#eae4da] pb-4">
@@ -1053,6 +1084,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
             {/* ============================================================ */}
             {/* 5. SETTINGS TAB */}
             {/* ============================================================ */}
+            {activeTab === 'settings' && currentUser && <SessionDesk />}
             {activeTab === 'settings' && (
               <div className="max-w-3xl space-y-10">
                 <div className="border-b border-[#eae4da] pb-4">

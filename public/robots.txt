@@ -12,7 +12,6 @@ Allow: /sitemap.xml
 # Disallow private, authenticated, administrative, payment, and tokenized recipient routes
 Disallow: /api/
 Disallow: /admin
-Disallow: /admin/
 Disallow: /studio
 Disallow: /dashboard
 Disallow: /bureau
@@ -25,7 +24,7 @@ Disallow: /recipient
 Disallow: /login
 Disallow: /signup
 Disallow: /payment
-Disallow: /payments/
+Disallow: /payments
 
 # AI Crawlers: Allow public knowledge & AEO discovery, disallow private correspondence
 User-agent: GPTBot
@@ -35,15 +34,15 @@ Allow: /cookies
 Allow: /privacy
 Allow: /terms
 Disallow: /api/
-Disallow: /admin/
-Disallow: /bureau/
-Disallow: /profile/
-Disallow: /account/
-Disallow: /composer/
-Disallow: /archive/
+Disallow: /admin
+Disallow: /bureau
+Disallow: /profile
+Disallow: /account
+Disallow: /composer
+Disallow: /archive
 Disallow: /letter/
-Disallow: /recipient/
-Disallow: /payments/
+Disallow: /recipient
+Disallow: /payments
 
 User-agent: ClaudeBot
 Allow: /
@@ -52,15 +51,15 @@ Allow: /cookies
 Allow: /privacy
 Allow: /terms
 Disallow: /api/
-Disallow: /admin/
-Disallow: /bureau/
-Disallow: /profile/
-Disallow: /account/
-Disallow: /composer/
-Disallow: /archive/
+Disallow: /admin
+Disallow: /bureau
+Disallow: /profile
+Disallow: /account
+Disallow: /composer
+Disallow: /archive
 Disallow: /letter/
-Disallow: /recipient/
-Disallow: /payments/
+Disallow: /recipient
+Disallow: /payments
 
 User-agent: PerplexityBot
 Allow: /
@@ -69,24 +68,23 @@ Allow: /cookies
 Allow: /privacy
 Allow: /terms
 Disallow: /api/
-Disallow: /admin/
-Disallow: /bureau/
-Disallow: /profile/
-Disallow: /account/
-Disallow: /composer/
-Disallow: /archive/
+Disallow: /admin
+Disallow: /bureau
+Disallow: /profile
+Disallow: /account
+Disallow: /composer
+Disallow: /archive
 Disallow: /letter/
-Disallow: /recipient/
-Disallow: /payments/
+Disallow: /recipient
+Disallow: /payments
 
 User-agent: Applebot-Extended
 Allow: /
 Allow: /how-it-works
 Disallow: /api/
 Disallow: /letter/
-Disallow: /recipient/
-Disallow: /profile/
+Disallow: /recipient
+Disallow: /profile
 
 # Production Sitemap Declaration
 Sitemap: https://oldletters.vercel.app/sitemap.xml
-

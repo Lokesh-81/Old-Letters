@@ -25,7 +25,7 @@ async function update(collection:any,id:any,before:Record<string,any>,after:Reco
 try{
   for await(const row of db.collection('letters').find({})){
     const fields:Record<string,any>={}; const before:Record<string,any>={};
-    for(const k of ['body','salutation','signoff','attachments']){
+    for(const k of ['body','salutation','signoff','attachments','signature']){
       if(Object.hasOwn(row,k)&&row[k]!=null&&!isProtectedField(row[k]))fields[k]=before[k]=row[k];
     }
     if(!Object.keys(fields).length){readLetterFields(row);continue;}

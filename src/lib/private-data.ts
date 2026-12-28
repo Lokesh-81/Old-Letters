@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 // Versioned envelope encryption. Data keys are independent per value; the key-encryption key
 // is provisioned separately from the database and the session signing key.
 const PREFIX='olenc:v1:';
-const LETTER_FIELDS=['salutation','body','signoff','attachments'] as const;
+const LETTER_FIELDS=['salutation','body','signoff','attachments','signature'] as const;
 function getKeys():Map<string,Buffer> {
   const keys=new Map<string,Buffer>();
   const raw=process.env.LETTER_ENCRYPTION_KEYS;

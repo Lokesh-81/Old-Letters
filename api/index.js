@@ -785,6 +785,34 @@ OLD-LETTERS Central Mailroom`
 
 // src/types/backend.ts
 import { z } from "zod";
+
+// src/lib/correspondence.ts
+var OPEN_WHEN_PROMPTS = [
+  "you miss me",
+  "you feel lonely",
+  "you need courage",
+  "you need a smile",
+  "you are celebrating",
+  "you cannot sleep",
+  "you need a reminder",
+  "you are ready"
+];
+function isOpenWhenPrompt(value) {
+  return typeof value === "string" && OPEN_WHEN_PROMPTS.includes(value);
+}
+function canOfferReply(letter, recipientEmail, signedInEmail, emailVerified, arrived, verified) {
+  return letter.allowReply === true && emailVerified && arrived && verified && !["DRAFT", "CANCELLED", "RECALLED"].includes(letter.status || "") && !!letter.senderEmail && !!recipientEmail && recipientEmail.toLowerCase() === signedInEmail.toLowerCase();
+}
+var SEAL_STYLES = ["classic", "forest", "burgundy", "midnight"];
+var STAMP_STYLES = ["classic", "botanical", "airmail", "archive"];
+function sealStyle(value) {
+  return SEAL_STYLES.includes(value) ? value : void 0;
+}
+function stampStyle(value) {
+  return STAMP_STYLES.includes(value) ? value : void 0;
+}
+
+// src/types/backend.ts
 var CURRENT_TERMS_VERSION = "2026-10-01";
 var CURRENT_PRIVACY_VERSION = "2026-10-01";
 var LegalConsentSchema = z.object({
@@ -803,6 +831,7 @@ var CreateLetterSchema = z.object({
   greeting: z.string().trim().min(1, "Salutation greeting is required"),
   content: z.string().trim().min(5, "Letter body content must be meaningful (at least 5 characters)"),
   signoff: z.string().trim().min(1, "Signoff is required"),
+  signature: z.string().trim().max(100).optional(),
   verificationMethod: z.enum(["otp", "passphrase", "open"]).default("open"),
   passphrase: z.string().optional(),
   scheduledDeliveryAt: z.string().optional().nullable(),
@@ -815,7 +844,11 @@ var CreateLetterSchema = z.object({
   mediaType: z.enum(["VOICE", "VIDEO"]).optional().nullable(),
   mediaStorageKey: z.string().optional().nullable(),
   mediaStatus: z.enum(["PENDING", "APPROVED", "REJECTED", "DELETED"]).optional(),
-  personalMessage: z.any().optional()
+  personalMessage: z.any().optional(),
+  allowReply: z.boolean().optional(),
+  openWhen: z.enum(OPEN_WHEN_PROMPTS).optional(),
+  sealStyle: z.enum(SEAL_STYLES).optional(),
+  stampStyle: z.enum(STAMP_STYLES).optional()
 });
 var SubmitPaymentSchema = z.object({
   letterId: z.string().optional().nullable(),
@@ -855,7 +888,7 @@ var NewsletterUnsubscribeSchema = z.object({
 // src/lib/private-data.ts
 import crypto3 from "node:crypto";
 var PREFIX = "olenc:v1:";
-var LETTER_FIELDS = ["salutation", "body", "signoff", "attachments"];
+var LETTER_FIELDS = ["salutation", "body", "signoff", "attachments", "signature"];
 function getKeys() {
   const keys = /* @__PURE__ */ new Map();
   const raw = process.env.LETTER_ENCRYPTION_KEYS;
@@ -4243,12 +4276,13 @@ app.get(["/api/user/export-data", "/api/export-data"], requireAuth, async (req, 
       $or: [
         { senderId: userId },
         ...ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : [],
-        { senderEmail: userEmail }
+        ...req.user.emailVerified ? [{ senderEmail: userEmail, senderId: { $exists: false } }] : []
       ]
     }).sort({ createdAt: -1 }).toArray();
-    const receivedLetters = await lettersColl.find({
-      recipientEmail: userEmail
-    }).sort({ createdAt: -1 }).toArray();
+    const receivedLetters = req.user.emailVerified ? await lettersColl.find({
+      recipientEmail: userEmail,
+      status: { $nin: ["DRAFT", "CANCELLED", "RECALLED"] }
+    }).sort({ createdAt: -1 }).toArray() : [];
     const payments = await paymentsColl.find({
       $or: [
         { userId },
@@ -4576,6 +4610,10 @@ async function mapLetterDocToResponse(ltr, db, reqUser) {
     id: ltr._id.toString(),
     trackingCode: ltr.trackingCode,
     type: ltr.letterType,
+    allowReply: ltr.allowReply === true,
+    openWhen: isOpenWhenPrompt(ltr.openWhen) ? ltr.openWhen : void 0,
+    sealStyle: sealStyle(ltr.sealStyle),
+    stampStyle: stampStyle(ltr.stampStyle),
     templateId: ltr.templateId,
     senderName: ltr.senderName || reqUser?.fullName || "Correspondent",
     senderEmail: ltr.senderEmail || reqUser?.email || "correspondent@oldletters.in",
@@ -4590,6 +4628,7 @@ async function mapLetterDocToResponse(ltr, db, reqUser) {
     greeting: ltr.salutation,
     content: ltr.body,
     signoff: ltr.signoff,
+    signature: ltr.signature,
     attachments: ltr.attachments || [],
     verificationMethod: ltr.recipientVerificationMethod,
     postedAt: ltr.postedAt ? ltr.postedAt.toISOString() : ltr.createdAt.toISOString(),
@@ -4675,6 +4714,9 @@ app.get(["/api/letters/received", "/api/letters-received"], requireAuth, async (
           trackingCode: ltr.trackingCode,
           senderName: ltr.senderName || "Anonymous Correspondent",
           letterType: ltr.letterType,
+          openWhen: isOpenWhenPrompt(ltr.openWhen) ? ltr.openWhen : void 0,
+          allowReply: ltr.allowReply === true && isDelivered,
+          correspondentEmail: ltr.allowReply === true && isDelivered && ltr.recipientEmail?.toLowerCase() === userEmail ? ltr.senderEmail : void 0,
           templateId: ltr.templateId || "ivory",
           letterDate: new Date(ltr.createdAt).toLocaleDateString("en-US", {
             month: "long",
@@ -4830,6 +4872,8 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       });
     }
     const input = parseResult.data;
+    if (input.allowReply && !req.user.emailVerified) return res.status(403).json({ success: false, error: "Verify your email before enabling Pen Pal replies." });
+    if (input.openWhen && input.type !== "OPEN WHEN") return res.status(400).json({ success: false, error: "Open When prompts belong to Open When letters." });
     if (input.content.length > 1e5 || input.greeting.length > 1e3 || input.signoff.length > 1e3 || req.body.attachments !== void 0 && (!Array.isArray(req.body.attachments) || JSON.stringify(req.body.attachments).length > 1e6)) return res.status(400).json({ success: false, error: "Letter content or enclosures exceed the permitted size." });
     const trackingCode = "OL-" + crypto6.randomBytes(8).toString("hex").toUpperCase();
     const rawDeliveryToken = crypto6.randomBytes(32).toString("hex");
@@ -4885,8 +4929,12 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       recipientEmail,
       recipientName,
       letterType: input.type,
+      allowReply: input.allowReply === true,
+      openWhen: input.type === "OPEN WHEN" ? input.openWhen : void 0,
+      sealStyle: input.sealStyle,
+      stampStyle: input.stampStyle,
       templateId: input.templateId,
-      ...protectLetterFields(letterId.toString(), { salutation: input.greeting, body: input.content, signoff: input.signoff, attachments: req.body.attachments || [] }),
+      ...protectLetterFields(letterId.toString(), { salutation: input.greeting, body: input.content, signoff: input.signoff, signature: input.signature, attachments: req.body.attachments || [] }),
       status: input.status,
       deliveryDate,
       scheduledDeliveryAt: deliveryDate,
@@ -5068,6 +5116,10 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       id: letterId.toString(),
       trackingCode,
       type: input.type,
+      allowReply: input.allowReply === true,
+      openWhen: input.type === "OPEN WHEN" ? input.openWhen : void 0,
+      sealStyle: input.sealStyle,
+      stampStyle: input.stampStyle,
       templateId: input.templateId,
       senderName,
       senderEmail,
@@ -5081,6 +5133,7 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       greeting: input.greeting,
       content: input.content,
       signoff: input.signoff,
+      signature: input.signature,
       attachments: req.body.attachments || [],
       verificationMethod: input.verificationMethod,
       postedAt: now.toISOString(),
@@ -5133,6 +5186,8 @@ app.get("/api/letters/:id", requireAuth, async (req, res) => {
           trackingCode: letter.trackingCode,
           senderName: letter.senderName || "Anonymous Correspondent",
           letterType: letter.letterType,
+          sealStyle: sealStyle(letter.sealStyle),
+          stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId || "ivory",
           letterDate: new Date(letter.createdAt).toLocaleDateString("en-US", {
             month: "long",
@@ -5430,6 +5485,23 @@ function isRecipientSessionVerified(req, letterId, tokenHash) {
   const candidate = req.cookies?.["oldletters_rcpt_" + letterId] || req.headers["x-recipient-token"];
   return typeof candidate === "string" && verifyRecipientSession(candidate, letterId, tokenHash);
 }
+app.post("/api/correspondence/reply-target", requireAuth, async (req, res) => {
+  try {
+    const db = await getDb();
+    if (typeof req.body?.token !== "string") return res.status(400).json({ success: false, error: "A letter reference is required." });
+    const resolved = await resolveLetterFromToken(req.body.token, db);
+    if (!resolved) return res.status(404).json({ success: false, error: "Reply unavailable." });
+    const { letter, recipient, tokenHash, verificationMethod } = resolved;
+    const arrived = deliveryArrived(letter, resolveDeliveryDate(letter).ms, Date.now());
+    const verified = verificationMethod === "open" || isRecipientSessionVerified(req, letter._id.toString(), tokenHash);
+    if (!canOfferReply(letter, recipient?.email || letter.recipientEmail || "", req.user.email || "", Boolean(req.user.emailVerified), arrived, verified)) {
+      return res.status(403).json({ success: false, error: "Reply requires the intended recipient\u2019s verified account, an opened letter and sender permission." });
+    }
+    res.json({ success: true, recipientName: letter.senderName || "Correspondent", recipientEmail: letter.senderEmail });
+  } catch {
+    res.status(500).json({ success: false, error: "Could not prepare the reply. Please try again." });
+  }
+});
 app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) => {
   try {
     const rawToken = req.params.token;
@@ -5503,6 +5575,9 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           remainingMs,
           remainingSeconds,
           remainingHours,
+          openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
+          sealStyle: sealStyle(letter.sealStyle),
+          stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId || "ivory",
           postmarkCity: letter.postmarkCity || "Central Postal Archive"
         }
@@ -5584,6 +5659,9 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           remainingMs: 0,
           remainingSeconds: 0,
           remainingHours: 0,
+          openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
+          sealStyle: sealStyle(letter.sealStyle),
+          stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId || "ivory",
           postmarkCity: letter.postmarkCity || "Central Postal Archive"
         },
@@ -5591,6 +5669,10 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           id: letter._id.toString(),
           trackingCode: letter.trackingCode,
           type: letter.letterType,
+          allowReply: letter.allowReply === true,
+          openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
+          sealStyle: sealStyle(letter.sealStyle),
+          stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId,
           senderName: senderDisplayName,
           recipientName: recipient?.displayName || letter.recipientName || "Recipient",
@@ -5602,6 +5684,7 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           greeting: openedLetter.salutation,
           content: openedLetter.body,
           signoff: openedLetter.signoff,
+          signature: openedLetter.signature,
           attachments: openedLetter.attachments || [],
           status: letter.status,
           personalMessage,
@@ -5634,6 +5717,9 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
         remainingMs: 0,
         remainingSeconds: 0,
         remainingHours: 0,
+        openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
+        sealStyle: sealStyle(letter.sealStyle),
+        stampStyle: stampStyle(letter.stampStyle),
         templateId: letter.templateId || "ivory",
         postmarkCity: letter.postmarkCity || "Central Postal Archive"
       }
@@ -5884,6 +5970,10 @@ app.post(["/api/delivery/verify", "/api/delivery/verify/:token", "/api/delivery/
           id: letter._id.toString(),
           trackingCode: letter.trackingCode,
           type: letter.letterType,
+          allowReply: letter.allowReply === true,
+          openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
+          sealStyle: sealStyle(letter.sealStyle),
+          stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId,
           senderName: senderDisplayName,
           recipientName: recipient?.displayName || letter.recipientName || "Recipient",
@@ -5895,6 +5985,7 @@ app.post(["/api/delivery/verify", "/api/delivery/verify/:token", "/api/delivery/
           greeting: openedLetter.salutation,
           content: openedLetter.body,
           signoff: openedLetter.signoff,
+          signature: openedLetter.signature,
           attachments: openedLetter.attachments || [],
           status: "OPENED",
           personalMessage,

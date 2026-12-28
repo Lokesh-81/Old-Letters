@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Letter, LetterType, LetterTemplate, RecipientMetadata } from './types/letter';
-import { INITIAL_ARCHIVE_LETTERS } from './data/mockData';
 import { Navigation, AppView } from './components/Navigation';
 import { LandingHero } from './components/landing/LandingHero';
 import { LandingScenes } from './components/landing/LandingScenes';
@@ -24,12 +23,14 @@ import { UnsubscribeView } from './components/legal/UnsubscribeView';
 import { NotFoundView } from './components/common/NotFoundView';
 import { applySEO } from './lib/seo';
 import { fetchLetters, getDeliveryMeta, getCurrentUser, logoutUser, normalizeApiError } from './lib/api';
-import { resolveDeliveryDate } from './lib/delivery';
 import { AdminPaymentModal } from './components/admin/AdminPaymentModal';
 import { AdminDashboardView } from './components/admin/AdminDashboardView';
 import { AuthModal } from './components/auth/AuthModal';
 import { ProfileModal } from './components/auth/ProfileModal';
-import { BureauDashboard, BureauTab } from './components/bureau/BureauDashboard';
+import { type ComposerSeed } from './lib/correspondence';
+import { preparePenPalReply } from './lib/api';
+import type { BureauTab } from './components/bureau/BureauDashboard';
+const BureauDashboard = lazy(() => import('./components/bureau/BureauDashboard').then(m=>({default:m.BureauDashboard})));
 
 export default function App() {
   const [showLoading, setShowLoading] = useState(true);
@@ -70,13 +71,17 @@ export default function App() {
   const [activeRecipientLetter, setActiveRecipientLetter] = useState<Letter | null>(null);
   const [recipientMetadata, setRecipientMetadata] = useState<RecipientMetadata | null>(null);
   const [recipientLoading, setRecipientLoading] = useState<boolean>(false);
+  const recipientRequest = useRef(0);
 
   // Initial letter type passed to composer
   const [composerInitialType, setComposerInitialType] = useState<LetterType>('LOVE');
   const [composerInitialTemplate, setComposerInitialTemplate] = useState<string | undefined>();
+  const [composerSeed, setComposerSeed] = useState<ComposerSeed | undefined>();
+  const [composerKey, setComposerKey] = useState(0);
 
   // Unified navigation handler with browser history updates
   const handleNavigate = (view: AppView) => {
+    if(view!=='recipient'){recipientRequest.current++;setRecipientLoading(false);setActiveRecipientLetter(null);setRecipientMetadata(null);setRecipientDeliveryToken(undefined);}
     if (view === 'landing') {
       window.history.pushState(null, '', '/');
     } else if (view === 'how-it-works') {
@@ -101,6 +106,7 @@ export default function App() {
   // On mount & popstate: check for routes, tokens, and sessions
   useEffect(() => {
     const handleLocationChange = () => {
+      const requestId = ++recipientRequest.current;
       const path = window.location.pathname;
       const searchParams = new URLSearchParams(window.location.search);
       const authParam = searchParams.get('auth');
@@ -121,6 +127,9 @@ export default function App() {
       } else if (path === '/admin' || path === '/admin/dashboard') {
         setCurrentView('admin');
       } else if (path === '/composer') {
+        const slot = searchParams.get('draft');
+        setComposerSeed(slot && /^[0-9a-f-]{36}$/i.test(slot)?{slot}:undefined);
+        setComposerKey(k=>k+1);
         setCurrentView('composer');
       } else if (path === '/archive') {
         setCurrentView('archive');
@@ -185,6 +194,7 @@ export default function App() {
         setCurrentView('recipient');
         getDeliveryMeta(tokenFromUrl)
           .then((res) => {
+            if (requestId !== recipientRequest.current) return;
             setRecipientMetadata(res.metadata);
             if (res.letter) {
               setActiveRecipientLetter(res.letter);
@@ -193,6 +203,7 @@ export default function App() {
             }
           })
           .catch((err) => {
+            if (requestId !== recipientRequest.current) return;
             const errNotice = normalizeApiError(err, 'The letter reference could not be found or has expired.');
             setRecipientMetadata({
               trackingCode: tokenFromUrl.startsWith('OL-') ? tokenFromUrl : 'UNRESOLVED',
@@ -217,7 +228,7 @@ export default function App() {
             setActiveRecipientLetter(null);
           })
           .finally(() => {
-            setRecipientLoading(false);
+            if (requestId === recipientRequest.current) setRecipientLoading(false);
           });
       }
 
@@ -283,66 +294,27 @@ export default function App() {
     });
   };
 
-  // Launch recipient mode for a specific letter with accurate in-transit / arrived status
+  // The recipient experience always resolves the actual server-side delivery token.
   const handleOpenRecipientView = (letterToOpen?: Letter) => {
-    const target = letterToOpen || (letters.length > 0 ? letters[0] : null);
-    if (target) {
-      setActiveRecipientLetter(target);
-      const now = Date.now();
-      const { ms: scheduledTime, date: deliveryDateObj } = resolveDeliveryDate(target);
-      const isDelivered = target.status === 'DELIVERED' || target.status === 'OPENED' || target.status === 'COMPLETED';
-      const isArrived = isDelivered || now >= scheduledTime;
-      const remainingMs = isArrived ? 0 : Math.max(0, scheduledTime - now);
-      const remainingSeconds = isArrived ? 0 : Math.max(1, Math.ceil(remainingMs / 1000));
-      const remainingHours = isArrived ? 0 : Math.ceil(remainingMs / (1000 * 60 * 60));
-
-      setRecipientMetadata({
-        trackingCode: target.trackingCode,
-        senderName: target.senderName,
-        recipientName: target.recipientName,
-        recipientEmailMasked: target.recipientEmail ? target.recipientEmail.replace(/(?<=.).(?=.*@)/g, '*') : '***@***.com',
-        verificationMethod: target.verificationMethod || 'open',
-        status: isDelivered ? 'DELIVERED' : 'IN TRANSIT',
-        isDelivered,
-        isArrived,
-        canUnseal: isArrived,
-        deliveryDate: deliveryDateObj.toISOString(),
-        scheduledDeliveryAt: deliveryDateObj.toISOString(),
-        deliveryDateMs: scheduledTime,
-        serverTimeMs: now,
-        waitingHours: target.waitingHours || 48,
-        remainingMs,
-        remainingSeconds,
-        remainingHours,
-        templateId: target.templateId || 'ivory',
-        postmarkCity: target.postmarkCity || 'Central Postal Archive',
-      });
-
-      const token = target.deliveryToken || target.id;
-      if (token) {
-        setRecipientDeliveryToken(token);
-        getDeliveryMeta(token)
-          .then((res) => {
-            if (res.metadata) setRecipientMetadata(res.metadata);
-            if (res.letter) setActiveRecipientLetter(res.letter);
-          })
-          .catch(() => {});
-      }
-    } else {
-      setActiveRecipientLetter(null);
-      setRecipientMetadata(null);
-    }
-    setCurrentView('recipient');
+    const target = letterToOpen || letters[0];
+    const token = target?.deliveryToken || target?.id;
+    if (!token) {setAuthNotice('There is no delivered correspondence to open yet.');return;}
+    window.history.pushState(null,'','/letter/'+encodeURIComponent(token));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    window.scrollTo({top:0});
   };
 
   // Intercept writing action: prompt auth if unauthenticated without losing destination
-  const handleStartWriting = (type: LetterType = 'LOVE', templateId?: string) => {
+  const handleStartWriting = (type: LetterType = 'LOVE', templateId?: string, seed?: ComposerSeed) => {
+    setComposerSeed(seed);
+    setComposerKey(k => k+1);
     setComposerInitialType(type);
     setComposerInitialTemplate(templateId);
 
     const activeUser=currentUser;
     if (activeUser) {
       if (!currentUser) setAndPersistUser(activeUser);
+      window.history.pushState(null,'','/composer'+(seed?.slot?'?draft='+encodeURIComponent(seed.slot):''));
       setCurrentView('composer');
       return;
     }
@@ -351,7 +323,8 @@ export default function App() {
     getCurrentUser().then((user) => {
       if (user) {
         setAndPersistUser(user);
-        setCurrentView('composer');
+        window.history.pushState(null,'','/composer'+(seed?.slot?'?draft='+encodeURIComponent(seed.slot):''));
+      setCurrentView('composer');
       } else {
         setIntendedDestination('composer');
         setAuthInitialMode('signup');
@@ -391,37 +364,19 @@ export default function App() {
     setShowAuthModal(true);
   };
 
-  // Recipient wants to pen a reply
-  const handleReplyToLetter = (receivedLetter: Letter) => {
-    const todayFormatted = new Date().toLocaleDateString('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    });
-
-    const replyDraft: Letter = {
-      id: `ol-${Date.now()}`,
-      trackingCode: `OL-${Math.floor(1000 + Math.random() * 9000)}-R`,
-      type: 'LOVE',
-      templateId: receivedLetter.templateId || 'ivory',
-      senderName: receivedLetter.recipientName || 'Your Name',
-      senderEmail: receivedLetter.recipientEmail,
-      recipientName: receivedLetter.senderName || 'Recipient Name',
-      recipientEmail: receivedLetter.senderEmail,
-      letterDate: todayFormatted,
-      greeting: receivedLetter.senderName ? `Dear ${receivedLetter.senderName},` : 'Dear Recipient,',
-      content: `I received your letter dated ${receivedLetter.letterDate} with a full heart. Every word was worth the wait...\n\n`,
-      signoff: 'Forever in correspondence,',
-      attachments: [],
-      verificationMethod: 'open',
-      postedAt: new Date().toISOString(),
-      scheduledDeliveryAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
-      waitingHours: 48,
-      status: 'IN TRANSIT',
-    };
-
-    handleLetterPosted(replyDraft);
-    handleStartWriting('LOVE');
+  // Reply only after the server confirms the signed-in recipient and sender opt-in.
+  const handleReplyToLetter = async (receivedLetter: Letter) => {
+    if (!currentUser) {
+      setAuthInitialMode('login');
+      setShowAuthModal(true);
+      setAuthNotice('Sign in to your verified recipient account, then choose Write a Reply again.');
+      return;
+    }
+    if (!recipientDeliveryToken) {setAuthNotice('Open the delivered letter from its delivery link first.');return;}
+    try {
+      const target = await preparePenPalReply(recipientDeliveryToken);
+      handleStartWriting('JUST BECAUSE', receivedLetter.templateId, {...target,slot:crypto.randomUUID(),allowReply:true});
+    } catch(err) {setAuthNotice(normalizeApiError(err,'Reply unavailable.'));}
   };
 
   // Auth success handler: restores intended flow seamlessly
@@ -431,6 +386,7 @@ export default function App() {
     fetchLetters().then(setLetters).catch(() => {});
 
     if (intendedDestination === 'composer' || intendedDestination === 'seal-and-send') {
+      window.history.pushState(null,'','/composer'+(composerSeed?.slot?'?draft='+encodeURIComponent(composerSeed.slot):''));
       setCurrentView('composer');
       setIntendedDestination(null);
     } else if (intendedDestination === 'archive') {
@@ -509,7 +465,10 @@ export default function App() {
         onLogout={() => {
           void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
           setAndPersistUser(null);
-          setLetters(INITIAL_ARCHIVE_LETTERS);
+          setLetters([]);
+          setActiveRecipientLetter(null);
+          setRecipientMetadata(null);
+          setRecipientDeliveryToken(undefined);
           handleNavigate('landing');
         }}
         onWriteClick={() => handleStartWriting()}
@@ -519,6 +478,7 @@ export default function App() {
       {/* Main View Router */}
       <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col focus:outline-none">
         {currentView === 'profile' && (
+          <Suspense fallback={<p role="status" className="p-12 text-center text-teal-950">Opening your writing desk…</p>}>
           <BureauDashboard
             initialTab={bureauTab}
             currentUser={currentUser}
@@ -528,19 +488,24 @@ export default function App() {
             }}
             onNavigateHome={() => handleNavigate('landing')}
             onNavigateWrite={() => handleStartWriting('LOVE')}
+            onComposeSpecial={(seed) => handleStartWriting(seed.type || 'LOVE', seed.templateId, seed)}
             onNavigateTerms={() => handleNavigate('terms')}
             onNavigatePrivacy={() => handleNavigate('privacy')}
             onOpenRecipientMode={(letter, token) => {
               if (token) setRecipientDeliveryToken(token);
-              handleOpenRecipientView(letter);
+              handleOpenRecipientView(token ? {...letter,deliveryToken:token} : letter);
             }}
             onLogout={() => {
               void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
               setAndPersistUser(null);
-              setLetters(INITIAL_ARCHIVE_LETTERS);
+              setLetters([]);
+          setActiveRecipientLetter(null);
+          setRecipientMetadata(null);
+          setRecipientDeliveryToken(undefined);
               handleNavigate('landing');
             }}
           />
+          </Suspense>
         )}
 
         {currentView === 'landing' && (
@@ -603,8 +568,12 @@ export default function App() {
           <TermsOfServiceView onBack={() => handleNavigate('landing')} />
         )}
 
-        {currentView === 'composer' && (
+        {currentView === 'composer' && !currentUser && <section className="max-w-xl mx-auto py-20 px-6 text-center"><h1 className="font-serif text-3xl text-teal-950">Your private writing desk</h1><p className="mt-3 text-stone-600">{authChecking?'Checking your session…':'Sign in to access and preserve your correspondence.'}</p>{!authChecking&&<button className="mt-5 px-5 py-3 bg-teal-900 text-white rounded-sm" onClick={()=>{setIntendedDestination('composer');setAuthInitialMode('login');setShowAuthModal(true)}}>Sign in</button>}</section>}
+        {currentView === 'composer' && currentUser && (
           <ComposerFlow
+            key={composerKey}
+            seed={composerSeed}
+            onWriteAnother={() => handleStartWriting('LOVE',undefined,{slot:crypto.randomUUID()})}
             initialType={composerInitialType}
             initialTemplateId={composerInitialTemplate}
             initialStep={intendedDestination === 'seal-and-send' ? 'review' : 'compose'}
@@ -621,22 +590,16 @@ export default function App() {
               }
             }}
             onLetterPosted={handleLetterPosted}
-            onPreviewRecipient={(postedLtr) => {
-              setActiveRecipientLetter(postedLtr);
-              setCurrentView('recipient');
-            }}
+            onPreviewRecipient={handleOpenRecipientView}
             onViewArchive={handleOpenArchive}
-            onCancel={() => setCurrentView('landing')}
+            onCancel={() => handleNavigate('profile')}
           />
         )}
 
         {currentView === 'archive' && (
           <SenderArchive
             letters={letters}
-            onOpenLetter={(ltr) => {
-              setActiveRecipientLetter(ltr);
-              setCurrentView('recipient');
-            }}
+            onOpenLetter={handleOpenRecipientView}
             onWriteNew={() => handleStartWriting('LOVE')}
           />
         )}
@@ -668,13 +631,13 @@ export default function App() {
 
         {currentView === 'recipient' && (
           <RecipientExperience
+            key={recipientDeliveryToken || 'recipient'}
             letter={activeRecipientLetter}
             metadata={recipientMetadata}
             deliveryToken={recipientDeliveryToken}
             isLoading={recipientLoading}
             onExit={() => {
-              window.history.pushState(null, '', '/');
-              setCurrentView('landing');
+              handleNavigate('landing');
             }}
             onReply={handleReplyToLetter}
           />
@@ -737,7 +700,10 @@ export default function App() {
         onLogout={() => {
           void logoutUser().catch(()=>setAuthNotice('Could not revoke the session. Please reconnect and sign out again.'));
           setAndPersistUser(null);
-          setLetters(INITIAL_ARCHIVE_LETTERS);
+          setLetters([]);
+          setActiveRecipientLetter(null);
+          setRecipientMetadata(null);
+          setRecipientDeliveryToken(undefined);
           setCurrentView('landing');
         }}
       />
