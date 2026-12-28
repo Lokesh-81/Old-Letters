@@ -8,6 +8,7 @@ export interface CookieConsentPreferences {
   analytics: boolean;
   marketing: boolean;
   timestamp: string;
+  analyticsVersion?: number;
 }
 
 export const COOKIE_CONSENT_STORAGE_KEY = 'oldletters_cookie_consent';
@@ -28,7 +29,7 @@ export function getStoredConsent(): CookieConsentPreferences | null {
     if (typeof parsed === 'object' && parsed !== null && parsed.essential === true) {
       return {
         essential: true,
-        analytics: Boolean(parsed.analytics),
+        analytics: parsed.analyticsVersion === 2 && Boolean(parsed.analytics),
         marketing: Boolean(parsed.marketing),
         timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
       };
@@ -50,6 +51,7 @@ export function saveConsent(preferences: {
   const record: CookieConsentPreferences = {
     essential: true,
     analytics: Boolean(preferences.analytics),
+    analyticsVersion: 2,
     marketing: Boolean(preferences.marketing),
     timestamp: new Date().toISOString(),
   };

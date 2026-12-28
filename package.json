@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx scripts/test-audit-fixes.ts && node --import tsx scripts/test-production-audit.ts && node --import tsx scripts/test-security-privacy-audit.ts && node --import tsx scripts/test-end-to-end-production-audit.ts && node --import tsx scripts/test-newsletter-subscription.ts && npm run test:security && node --import tsx scripts/test-correspondence-render.tsx",
+    "test": "node --import tsx scripts/test-audit-fixes.ts && node --import tsx scripts/test-production-audit.ts && node --import tsx scripts/test-security-privacy-audit.ts && node --import tsx scripts/test-end-to-end-production-audit.ts && node --import tsx scripts/test-newsletter-subscription.ts && npm run test:security && node --import tsx scripts/test-correspondence-render.tsx && node scripts/test-backup.mjs",
     "test:backend": "tsx scripts/test-backend.ts",
     "test:newsletter": "tsx scripts/test-newsletter-subscription.ts",
     "test:security": "node --import tsx scripts/test-security-hardening.ts",
@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "bcryptjs": "^3.0.3",

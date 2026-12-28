@@ -1,76 +1,28 @@
-# Old Letters security operations
+# Old Letters: private correspondence and safe rollout
 
-This release changes backend protections and client auth handling, not the design.
-No production database records are deleted or rewritten automatically.
+Existing accounts and sent letters retain their existing behavior. All new security modes are opt-in. Server-side encryption migration and production backups are separate, owner-approved operations; do not turn on encryption writes or execute migrations without a verified backup, key escrow and restoration test.
 
-## Deployment preflight (required)
+## Encrypted database backup
 
-1. Ensure an independent random `SESSION_SECRET` (or `JWT_SECRET`) and `CRON_SECRET`,
-   each at least 32 characters, are configured in Vercel **Production**, never with a
-   public frontend prefix. Missing keys fail closed. Invalidate all pre-v2 sessions;
-   users sign in again with their existing accounts. Rotate exposed/default keys.
-2. Verify real Google OAuth, SMTP delivery, and both Vercel/GitHub cron secrets with
-   controlled test accounts. Admin access requires a fresh, provider-verified Google
-   login or email OTP session plus database role/allowlist, not password-only login.
-   The current UI retains Google login; the email OTP API is available, not a new UI.
-3. Review Atlas account access, least privilege, network access, existing admin identities,
-   and past account-linking/QA-endpoint use. Do not presume historical data is uncompromised.
-   Use Atlas backups/snapshots appropriate to the cluster tier and test restore to a
-   separate isolated project/database. Record the snapshot ID securely. Never use a
-   production URI for automated tests. Confirm data and GridFS counts on restore.
-4. Set a separately generated 32-byte hex key in the JSON keyring
-   `LETTER_ENCRYPTION_KEYS` (for example, key ID `k1`), and
-   `LETTER_ENCRYPTION_ACTIVE_KEY=k1`. A single strict 64-character hex string is also accepted as k1; use JSON for rotation and retain old keys. Save an encrypted, access-controlled offline
-   copy of the keyring independent of application/database credentials. Do not
-   print keys, commit values, or send them by email. Retain retired keys for reads.
-   Verify /api/health security configuration. Keep LETTER_ENCRYPTION_WRITE_ENABLED unset or 0 until backup and restore are verified. Then set it to 1 and redeploy. With writes enabled, new letter content, attachments,
-   delivery token values, receipt fields and uploaded media use versioned AES-256-GCM
-   envelopes with per-value random data keys, authenticated context and independent
-   key-encryption key. This is server-managed at-rest encryption, not E2EE.
-   With writes disabled, new data remains legacy-format even when the keyring is configured. Existing ciphertext stays readable. Enabling writes without a valid keyring fails closed. Once active, never remove the keyring.
-5. Run `node --import tsx scripts/migrate-private-data.ts` (dry run) in a trusted
-   maintenance environment with the explicit target DB name. After backup/restore
-   and dry-run verification, set VERIFIED_BACKUP_REFERENCE to the recorded snapshot
-   ID, set LETTER_ENCRYPTION_WRITE_ENABLED=1 in the maintenance process, and run with `--apply`. Field migration uses conditional updates, verifies
-   decryptability, and never drops records. Conflicts are reported; rerun safely.
-   Old GridFS files are not deleted or overwritten; they remain readable and are
-   counted for a subsequent controlled copy-and-verify migration. Keep the snapshot
-   for rollback. Scheduled media deletion is paused while backups are unverified;
-   explicitly set MEDIA_RETENTION_ENABLED=1 after restore verification and policy review. Do not revert to an old binary after ciphertext exists.
-6. Run the local test suite and CI. On production, use a disposable sender/recipient
-   and non-financial test letters to verify new sessions, delivery times, OTP,
-   attachment authorization, and expiration. Do not advance real user letters
-   or test payments against actual money. Confirm cron and SMTP status/queues.
-   Verify monitoring and alerts in the provider consoles; configure backup retention,
-   log access, and incident contacts.
+Install compatible MongoDB Database Tools (mongodump/mongorestore) and a local disposable MongoDB server. Use a read-only backup identity scoped to the intended database. Write the MongoDB Database Tools YAML config in a private directory (file mode 600) with your Atlas URI; never commit it, pass credentials on the command line, or paste them into chat. Store the backup key separately from the ciphertext and separately escrow the existing letter encryption keyring and other production configuration.
 
-## Expected behavior / compatibility
+From the repo root:
 
-- Existing DB user IDs, old passwords (except known demo credentials), letters,
-  payments, recipient IDs and existing strong delivery links remain intact.
-  Previously insecure bearer sessions are intentionally invalidated, not accounts.
-  Prior unverified password credentials are removed when real Google identity
-  proves ownership; the user can set a new password after sign-in.
-- Legacy tracking/ID/hash references cannot open directly: recipient email OTP or
-  original passphrase is required before reading. New links contain random 256-bit
-  tokens, and expiry/revocation applies to all recipient and media paths.
-- Auth/recipient OTPs are purpose-isolated and atomically single-use; old in-flight
-  OTPs are accepted only for their original purpose until they expire.
-- No new browser-stored session or recipient JWT; existing local draft material is
-  not bulk-deleted. New working drafts are scoped to the verified account.
-- Manual UPI payment verification remains; canonical fees and payment ownership
-  enforced. An automated gateway needs a merchant account and signed webhook
-  configuration. Do not use fabricated payment confirmations.
-- Passkey registration, independent mandatory MFA, device management UI,
-  external malware scanner, WAF, Atlas backups and independent key management/rotation,
-  live SMTP and provider monitoring require external provisioning or deliberate
-  user-visible account flows. Do not claim those are enabled just from this commit.
-- Scheduled halfway, pre-arrival and arrival mail uses a bounded retry ledger with atomic leases, minimal metadata and preserved historical event markers. SMTP is not exactly-once; monitor exhausted retries, and verify real delivery. Immediate confirmation, payment and newsletter SMTP retry workflows and old GridFS migration remain separate.
-- No guarantee of absolute security. Treat any prior exposed credential as
-  potentially compromised; rotate, review access logs and investigate anomalous activity.
+```sh
+node scripts/encrypted-backup.mjs keygen /secure/offline/oldletters-backup.key
+node scripts/encrypted-backup.mjs backup /secure/mongo-tools.yml oldletters /secure/oldletters-YYYY-MM-DD.olbk /secure/offline/oldletters-backup.key
+node scripts/encrypted-backup.mjs verify-restore /secure/oldletters-YYYY-MM-DD.olbk oldletters oldletters_restore_check_01 /secure/offline/oldletters-backup.key
+```
 
-## Security regression policy
+Replace `oldletters` with the actual database name. The destination must be a fresh local database, never Atlas. Restore verification authenticates the entire archive before running mongorestore; it temporarily writes a permission-restricted plaintext archive and removes it afterward. Run on an encrypted local disk. Compare source and restored collection counts, verify representative records (including previously encrypted data) in the isolated database, and preserve the original encrypted archive unchanged. The dump is not necessarily a transactionally consistent snapshot while production writes continue; schedule a controlled maintenance window or use an Atlas snapshot if consistency is required. Test restoration using a disposable database, never production. Do not remove old keys.
 
-Run type checks, production build, test suite, and the new security integration
-suite before merging. CI uses a disposable MongoDB service and generated test keys;
-repository secrets are not needed. Production data is never used by CI.
+## Opt-in features
+
+- Passkeys use WebAuthn with user verification and the fixed canonical HTTPS origin. Set PASSKEY_ORIGIN only if changing the canonical domain. A passkey is not a second factor by itself; enable two-step sign-in to require password/Google/email-code plus a passkey or one-time recovery code. Verified email and fresh session are required for changing security settings. Recovery codes must be saved independently.
+- Private-key letters encrypt the text in the browser, not delivery metadata or the local working draft. Text only; key shared separately, not recoverable. One-time reading is a distinct mode that consumes access on the first successful unseal; a lost response may prevent reopening. Neither mode prevents recipients copying content.
+- Encrypted cross-device text draft sync requires manual merge and a user-held key. No payment or media data is synced. Concurrent writes require retry; local drafts are never intentionally overwritten. Local browser storage remains outside this encryption mode.
+- Aggregate public-page analytics require new consent. No account IDs, private route URLs or content are stored in the count collection. Security rate limits and hosting logs are separate. Dashboard language setting translates navigation labels only.
+
+## Verification before production activation
+
+Run npm ci, npm run lint, npm test, npm run build. CI tests should use disposable MongoDB. Browser-test registration, login, two-step verification and recovery with a dedicated verified test account on the canonical domain. Do not use an existing user's account or enable their MFA on their behalf. Back up production and verify restoration before any bulk encryption migration.

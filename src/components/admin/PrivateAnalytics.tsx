@@ -1,0 +1,7 @@
+import React,{useState} from 'react';
+import {privateApi} from '../../lib/passkey-client';
+export function PrivateAnalytics(){
+  const [rows,setRows]=useState<{day:string;page:string;count:number}[]|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const load=async()=>{setBusy(true);setError('');try{const result=await privateApi('/admin/public-analytics');setRows(result.rows)}catch(e:any){setError(e.message)}finally{setBusy(false)}};
+  return <section className="bg-white border border-[#eae4da] p-5 space-y-3"><div className="flex justify-between items-center flex-wrap gap-2"><h2 className="font-serif text-xl text-teal-950">Public page visits</h2><button disabled={busy} className="border border-teal-900 text-teal-900 px-3 py-2 text-xs" onClick={()=>void load()}>{busy?'Loading…':rows?'Refresh':'Load aggregate counts'}</button></div><p className="text-xs text-stone-600">Last 30 days · opted-in public page counts only, not unique visitors.</p>{error&&<p role="alert" className="text-sm text-red-800">{error}</p>}{rows&&<div className="max-h-64 overflow-auto"><table className="w-full text-sm"><thead><tr className="text-left"><th>Date (UTC)</th><th>Page</th><th className="text-right">Visits</th></tr></thead><tbody>{rows.map(r=><tr className="border-t border-stone-100" key={r.day+r.page}><td className="py-2">{r.day}</td><td>{r.page}</td><td className="text-right">{r.count}</td></tr>)}</tbody></table>{!rows.length&&<p className="text-xs mt-3">No counts recorded yet.</p>}</div>}</section>
+}

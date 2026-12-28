@@ -29,6 +29,7 @@ import {
 } from './src/lib/email';
 import {
   CreateLetterSchema,
+  ClientEnvelopeSchema,
   SubmitPaymentSchema,
   AdminVerifyPaymentSchema,
   RecipientVerifySchema,
@@ -67,6 +68,7 @@ import { ADMIN_EMAILS, isAdminEmail, isUserAdminRole } from './src/lib/admin';
 import { getClientIp, validateMediaSignature, validateScreenshotUrl } from './src/lib/security';
 import { sessionKey, signUserSession, verifyUserSession, signRecipientSession, verifyRecipientSession, secureEqual, keyedDigest, otpDigest, otpMatches, allowedOrigin, deliveryArrived, requiredVerification, parseCanonicalDelivery, paymentPrice, testOnly, isProduction } from './src/lib/server-security';
 import { dispatchWithRetry } from './src/lib/mail-outbox';
+import { registerPasskeyRoutes, pendingFirstFactor, clearPending } from './src/lib/passkey-auth';
 import { protectLetterFields, readLetterFields, protectDeliveryToken, readDeliveryToken, encryptionReady,encryptionWritesEnabled,encryptionConfigurationStatus,protectValue,readValue } from './src/lib/private-data';
 
 dotenv.config();
@@ -250,12 +252,14 @@ function clearSessionCookie(res: express.Response, req: express.Request) {
   }
 }
 type AuthRequest = express.Request & { sessionId?:string; sessionMethod?:string; sessionCreatedAt?:Date };
-async function issueSession(req:express.Request,res:express.Response,user:SessionUser,method:'password'|'google'|'otp'|'test') {
+async function issueSession(req:express.Request,res:express.Response,user:SessionUser,method:'password'|'google'|'otp'|'test'|'passkey',mfaVerified=false) {
+  const db=await getDb();
+  const identity=await db.collection('users').findOne({_id:ObjectId.isValid(user.id)?new ObjectId(user.id):user.id as any});
+  if(identity?.mfaEnabled===true&&!mfaVerified){clearSessionCookie(res,req);if(['password','google','otp'].includes(method))await pendingFirstFactor(req,res,user.id,method,getCookieSecurity(req));return null;}
   const sid=crypto.randomBytes(32).toString('hex');
   const token=signUserSession(user,method,sid);
-  const db=await getDb();
   const now=new Date();
-  await db.collection('userSessions').insertOne({ sid, userId:user.id, method, createdAt:now, expiresAt:new Date(now.getTime()+7*86400000), revoked:false,
+  await db.collection('userSessions').insertOne({ sid, userId:user.id, method,mfaVerified, createdAt:now, expiresAt:new Date(now.getTime()+7*86400000), revoked:false,
     device:(req.headers['user-agent']||'Unknown').slice(0,200) });
   setSessionCookie(res,req,token);
   return token;
@@ -270,7 +274,7 @@ const authenticateToken: express.RequestHandler = async (req:AuthRequest,res,nex
     const record=await db.collection('userSessions').findOne({sid:decoded.sid,userId:decoded.id,revoked:{$ne:true},expiresAt:{$gt:new Date()}});
     if(!record)return next();
     const user=await db.collection('users').findOne({_id:ObjectId.isValid(decoded.id)?new ObjectId(decoded.id):decoded.id});
-    if(!user || ['SUSPENDED','DELETED'].includes(user.status) || user.email!==decoded.email) return next();
+    if(!user || ['SUSPENDED','DELETED'].includes(user.status) || user.email!==decoded.email || (user.mfaEnabled===true&&record.mfaVerified!==true)) return next();
     req.user={id:user._id.toString(),email:user.email,fullName:user.fullName,avatarUrl:user.avatarUrl,role:user.role||'USER',authProvider:user.authProvider,emailVerified:user.emailVerified===true};
     req.sessionId=record.sid;req.sessionMethod=record.method;req.sessionCreatedAt=record.createdAt;
   } catch { /* fail closed; never restore identity from a token alone */ }
@@ -290,6 +294,8 @@ const requireAuth: express.RequestHandler = (req, res, next) => {
   }
   next();
 };
+
+registerPasskeyRoutes(app,{requireAuth,issueSession,rateLimit:checkDistributedRateLimit,clientIp:getClientIp,secureCookie:getCookieSecurity});
 
 // Admin Verification Helper (Strict Server-Side Only)
 async function verifyAdminServerSide(req: AuthRequest): Promise<boolean> {
@@ -330,6 +336,35 @@ const requireAdmin: express.RequestHandler = async (req, res, next) => {
 
   next();
 };
+
+// Opaque, user-scoped draft snapshots. The server never receives the draft key.
+app.get('/api/user/draft-vault',requireAuth,async(req,res)=>{
+  try{res.set('Cache-Control','no-store');const row=await (await getDb()).collection('encryptedDraftVaults').findOne({_id:req.user!.id as any});
+    res.json({success:true,version:row?.version||0,envelope:row?.envelope});
+  }catch{res.status(503).json({success:false,error:'Draft vault unavailable.'});}
+});
+app.put('/api/user/draft-vault',requireAuth,async(req,res)=>{
+  try{res.set('Cache-Control','no-store');if(!await checkDistributedRateLimit(req,res,'draft-vault:'+req.user!.id,20,15*60000))return res.status(429).json({success:false,error:'Too many sync requests.'});
+    const version=req.body?.version,parsed=ClientEnvelopeSchema.safeParse(req.body?.envelope);
+    if(!Number.isSafeInteger(version)||version<0||!parsed.success)return res.status(400).json({success:false,error:'Invalid encrypted snapshot.'});
+    const collection=(await getDb()).collection('encryptedDraftVaults'),uid=req.user!.id as any;
+    if(version===0){try{await collection.insertOne({_id:uid,version:1,envelope:parsed.data,updatedAt:new Date()});}catch(e:any){if(e.code===11000)return res.status(409).json({success:false,error:'Drafts changed on another device. Sync again.'});throw e;}}
+    else{const result=await collection.updateOne({_id:uid,version},{$set:{envelope:parsed.data,updatedAt:new Date()},$inc:{version:1}});if(result.modifiedCount!==1)return res.status(409).json({success:false,error:'Drafts changed on another device. Sync again.'});}
+    res.json({success:true,version:version+1});
+  }catch{res.status(503).json({success:false,error:'Draft sync unavailable.'});}
+});
+
+const publicAnalyticsPages=['landing','how-it-works','privacy','terms','cookies'];
+app.post('/api/analytics/public-view',async(req,res)=>{
+  try{const page=req.body?.page;if(typeof page!=='string'||!publicAnalyticsPages.includes(page)||Object.keys(req.body).length!==1)return res.status(400).json({success:false,error:'Invalid page.'});
+    if(!await checkDistributedRateLimit(req,res,'public-view:'+getClientIp(req),60,15*60000))return res.status(429).json({success:false,error:'Too many requests.'});
+    const day=new Date().toISOString().slice(0,10);await (await getDb()).collection('publicDailyViews').updateOne({_id:(day+':'+page) as any},{$inc:{count:1},$setOnInsert:{day,page}},{upsert:true});res.json({success:true});
+  }catch{res.status(503).json({success:false,error:'Analytics unavailable.'});}
+});
+app.get('/api/admin/public-analytics',requireAdmin,async(req,res)=>{
+  try{res.set('Cache-Control','no-store');const from=new Date(Date.now()-30*86400000).toISOString().slice(0,10);const rows=await (await getDb()).collection('publicDailyViews').find({day:{$gte:from}}).sort({day:-1}).limit(155).toArray();res.json({success:true,rows:rows.map(({day,page,count})=>({day,page,count}))});}
+  catch{res.status(503).json({success:false,error:'Analytics unavailable.'});}
+});
 
 // Re-export validated security utilities from modular security lib
 export { getClientIp, validateMediaSignature, validateScreenshotUrl };
@@ -1018,6 +1053,7 @@ app.post(['/api/auth/register', '/api/auth/signup', '/auth/register', '/auth/sig
     };
 
     const sessionToken = await issueSession(req,res,userPayload,'password');
+    if(!sessionToken)return res.json({success:true,mfaRequired:true});
     res.json({ success: true, token: testOnly()?sessionToken:undefined, user: userPayload });
   } catch (err: any) {
     res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
@@ -1086,6 +1122,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     };
 
     const sessionToken = await issueSession(req,res,userPayload,'password');
+    if(!sessionToken)return res.json({success:true,mfaRequired:true});
     res.json({ success: true, token: testOnly()?sessionToken:undefined, user: userPayload });
   } catch (err: any) {
     res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
@@ -1183,8 +1220,8 @@ app.get(['/api/auth/google/callback', '/auth/google/callback'], (req, res, next)
     }
 
     try {
-      await issueSession(req,res,user,'google');
-      res.redirect('/?auth=google_success');
+      const session=await issueSession(req,res,user,'google');
+      res.redirect(session?'/?auth=google_success':'/?auth=mfa_required');
     } catch {res.redirect('/?auth=error');}
   })(req, res, next);
 });
@@ -1331,7 +1368,7 @@ app.post('/api/auth/google/test-login', async (req, res) => {
 app.post(['/api/auth/logout', '/auth/logout'], async (req:AuthRequest, res) => {
   try {
     if(req.sessionId)await (await getDb()).collection('userSessions').updateOne({sid:req.sessionId},{$set:{revoked:true,revokedAt:new Date()}});
-    clearSessionCookie(res,req);
+    clearSessionCookie(res,req);clearPending(res,getCookieSecurity(req));
     res.json({success:true,message:'Logged out successfully.'});
   }catch{res.status(503).json({success:false,error:'Could not revoke session. Please retry.'});}
 });
@@ -1916,6 +1953,7 @@ app.post('/api/auth/verify-otp', async (req, res) => {
     };
 
     const sessionToken = await issueSession(req,res,userPayload,'otp');
+    if(!sessionToken)return res.json({success:true,mfaRequired:true});
 
     res.json({
       success: true,
@@ -2052,6 +2090,8 @@ async function mapLetterDocToResponse(ltr: any, db: any, reqUser?: SessionUser) 
     trackingCode: ltr.trackingCode,
     type: ltr.letterType,
     allowReply: ltr.allowReply === true,
+    privateEnvelope: ltr.privateEnvelope,
+    oneTimeRead: ltr.oneTimeRead === true,
     openWhen: isOpenWhenPrompt(ltr.openWhen) ? ltr.openWhen : undefined,
     sealStyle: sealStyle(ltr.sealStyle),
     stampStyle: stampStyle(ltr.stampStyle),
@@ -2354,6 +2394,13 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     }
 
     const input = parseResult.data;
+    if (input.privateEnvelope || input.oneTimeRead) {
+      if (input.status !== 'SCHEDULED' || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || (Array.isArray(req.body.attachments)&&req.body.attachments.length)) return res.status(400).json({success:false,error:'Private-key and one-time letters support text-only scheduled correspondence.'});
+      if (input.privateEnvelope && input.oneTimeRead) return res.status(400).json({success:false,error:'Choose private-key encryption or one-time reading, not both.'});
+      if (input.privateEnvelope) {
+        input.greeting='Encrypted letter';input.content='Encrypted letter — unlock locally.';input.signoff='Encrypted';input.signature=undefined;
+      }
+    }
     if (input.allowReply && !req.user!.emailVerified) return res.status(403).json({success:false,error:'Verify your email before enabling Pen Pal replies.'});
     if (input.openWhen && input.type !== 'OPEN WHEN') return res.status(400).json({success:false,error:'Open When prompts belong to Open When letters.'});
     if(input.content.length>100000||input.greeting.length>1000||input.signoff.length>1000|| (req.body.attachments!==undefined && (!Array.isArray(req.body.attachments)||JSON.stringify(req.body.attachments).length>1000000)))return res.status(400).json({success:false,error:'Letter content or enclosures exceed the permitted size.'});
@@ -2425,6 +2472,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       recipientName,
       letterType: input.type,
       allowReply: input.allowReply === true,
+      privateEnvelope: input.privateEnvelope,
+      oneTimeRead: input.oneTimeRead === true,
       openWhen: input.type === 'OPEN WHEN' ? input.openWhen : undefined,
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
@@ -2635,6 +2684,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       trackingCode,
       type: input.type,
       allowReply: input.allowReply === true,
+      privateEnvelope: input.privateEnvelope,
+      oneTimeRead: input.oneTimeRead === true,
       openWhen: input.type === 'OPEN WHEN' ? input.openWhen : undefined,
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
@@ -3090,6 +3141,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
     }
 
     const { letter, recipient, tokenHash, legacyAlias, verificationMethod } = resolved;
+    if (letter.oneTimeRead && letter.oneTimeConsumedAt) return res.status(410).json({success:false,error:'This one-time letter has already been opened.'});
     if (letter.status === 'CANCELLED') {
       return res.status(410).json({
         success: false,
@@ -3133,7 +3185,7 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
     }
 
     const isVerifiedSession = isArrived && isRecipientSessionVerified(req, letter._id.toString(),tokenHash);
-    const isAuthorizedToRead = isVerifiedSession || (verificationMethod === 'open');
+    const isAuthorizedToRead = !letter.oneTimeRead && (isVerifiedSession || (verificationMethod === 'open'));
 
     // 1. BEFORE ARRIVAL: STRICTLY SEALED IN TRANSIT. NEVER RETURN LETTER BODY/CONTENT.
     if (!isArrived) {
@@ -3162,7 +3214,9 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
           remainingMs,
           remainingSeconds,
           remainingHours,
-          openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
+          privateEnvelope: Boolean(letter.privateEnvelope),
+          oneTimeRead: letter.oneTimeRead === true,
+        openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId || 'ivory',
@@ -3255,7 +3309,9 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
           remainingMs: 0,
           remainingSeconds: 0,
           remainingHours: 0,
-          openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
+          privateEnvelope: Boolean(letter.privateEnvelope),
+          oneTimeRead: letter.oneTimeRead === true,
+        openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
           templateId: letter.templateId || 'ivory',
@@ -3266,6 +3322,8 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
           trackingCode: letter.trackingCode,
           type: letter.letterType,
           allowReply: letter.allowReply === true,
+          privateEnvelope: letter.privateEnvelope,
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -3315,6 +3373,8 @@ app.get(['/api/delivery/token/:token', '/api/letter/:token'], async (req, res) =
         remainingMs: 0,
         remainingSeconds: 0,
         remainingHours: 0,
+        privateEnvelope: Boolean(letter.privateEnvelope),
+        oneTimeRead: letter.oneTimeRead === true,
         openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
         sealStyle: sealStyle(letter.sealStyle),
         stampStyle: stampStyle(letter.stampStyle),
@@ -3452,6 +3512,7 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
     }
 
     const { letter, recipient, tokenHash, verificationMethod } = resolved;
+    if (letter.oneTimeRead && letter.oneTimeConsumedAt) return res.status(410).json({success:false,error:'This one-time letter has already been opened.'});
     if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
     if(requestedMethod!==verificationMethod)return res.status(403).json({success:false,error:'Required recipient verification method must be used.'});
     const clientIp = getClientIp(req);
@@ -3604,6 +3665,10 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
         mediaStatus: 'REJECTED',
       } : null;
 
+      if(letter.oneTimeRead){
+        const claim=await lettersColl.updateOne({_id:letter._id,oneTimeRead:true,oneTimeConsumedAt:{$exists:false}},{$set:{oneTimeConsumedAt:new Date()}});
+        if(claim.modifiedCount!==1)return res.status(410).json({success:false,error:'This one-time letter has already been opened.'});
+      }
       return res.json({
         success: true,
         recipientAccessToken: testOnly() ? recipientAccessToken : undefined,
@@ -3612,6 +3677,8 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
           trackingCode: letter.trackingCode,
           type: letter.letterType,
           allowReply: letter.allowReply === true,
+          privateEnvelope: letter.privateEnvelope,
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : undefined,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -4497,6 +4564,7 @@ app.get(['/api/delivery/media/:token', '/api/delivery/media/:token/:storageKey',
     const resolved=await resolveLetterFromToken(token,db);
     if(!resolved)return res.status(404).json({success:false,error:'Invalid delivery token.'});
     const {letter,tokenHash,verificationMethod}=resolved;
+    if(letter.oneTimeRead||letter.privateEnvelope)return res.status(403).json({success:false,error:'Text-only correspondence has no media enclosures.'});
     if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
 
     const nowMs = Date.now();

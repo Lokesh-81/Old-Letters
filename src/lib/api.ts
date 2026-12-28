@@ -712,7 +712,7 @@ export async function updateLegalConsent(payload: {
 export async function loginUser(payload: {
   email: string;
   password: string;
-}): Promise<{ user: any; token?: string }> {
+}): Promise<{ user?: any; token?: string; mfaRequired?: boolean }> {
   let res: Response;
   try {
     res = await apiFetch('/auth/login', {
@@ -752,6 +752,7 @@ export async function loginUser(payload: {
     throw new Error(errorString);
   }
 
+  if (data.mfaRequired === true) return {mfaRequired:true};
   if (!data.user) {
     throw new Error('Something went wrong. Please try again.');
   }

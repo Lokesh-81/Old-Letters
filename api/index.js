@@ -1,7 +1,7 @@
 // server.ts
 import express from "express";
 import fs from "fs";
-import crypto6 from "crypto";
+import crypto7 from "crypto";
 import dotenv2 from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -821,6 +821,7 @@ var LegalConsentSchema = z.object({
   termsVersion: z.string().default(CURRENT_TERMS_VERSION),
   privacyVersion: z.string().default(CURRENT_PRIVACY_VERSION)
 });
+var ClientEnvelopeSchema = z.object({ v: z.literal(1), iv: z.string().regex(/^[A-Za-z0-9_-]{16}$/), data: z.string().min(24).max(800100).regex(/^[A-Za-z0-9_-]+$/) }).strict();
 var CreateLetterSchema = z.object({
   type: z.string().min(1),
   templateId: z.string().trim().min(1, "Please choose your stationery before sealing the letter."),
@@ -846,6 +847,8 @@ var CreateLetterSchema = z.object({
   mediaStatus: z.enum(["PENDING", "APPROVED", "REJECTED", "DELETED"]).optional(),
   personalMessage: z.any().optional(),
   allowReply: z.boolean().optional(),
+  privateEnvelope: ClientEnvelopeSchema.optional(),
+  oneTimeRead: z.boolean().optional(),
   openWhen: z.enum(OPEN_WHEN_PROMPTS).optional(),
   sealStyle: z.enum(SEAL_STYLES).optional(),
   stampStyle: z.enum(STAMP_STYLES).optional()
@@ -1130,6 +1133,8 @@ async function getDb(dbName) {
       db.collection("userSessions").createIndex({ userId: 1 }),
       db.collection("userSessions").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       db.collection("otpChallenges").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      db.collection("authChallenges").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      db.collection("passkeys").createIndex({ userId: 1 }),
       db.collection("rateLimitsV2").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       db.collection("letters").createIndex({ arrivalDispatchPending: 1, arrivalDispatchExpiresAt: 1 })
     ]).then(() => void 0).catch(() => {
@@ -1201,6 +1206,8 @@ async function deleteGridFSFile(bucketName, fileId) {
 async function setupDatabaseIndexes() {
   try {
     const db = await getDb();
+    await db.collection("authChallenges").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await db.collection("passkeys").createIndex({ userId: 1 });
     const letters = db.collection("letters");
     await letters.createIndex({ senderId: 1 });
     await letters.createIndex({ status: 1 });
@@ -2922,6 +2929,255 @@ async function dispatchWithRetry(db, letterId, kind, expiresAt, send, now = /* @
   return state;
 }
 
+// src/lib/passkey-auth.ts
+import crypto6 from "node:crypto";
+import { ObjectId as ObjectId2 } from "mongodb";
+import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
+var PENDING = "oldletters_mfa_pending";
+var LOGIN = "oldletters_passkey_login";
+var random = () => crypto6.randomBytes(32).toString("hex");
+var userId = (id) => ObjectId2.isValid(id) ? new ObjectId2(id) : id;
+var credentialFilter = (id) => ({ _id: id });
+var digest = (uid, code) => crypto6.createHash("sha256").update("oldletters:recovery:v1:" + uid + ":" + code.toUpperCase().replace(/-/g, "")).digest("hex");
+function generateRecoveryCodes(uid) {
+  const codes = Array.from({ length: 10 }, () => crypto6.randomBytes(16).toString("hex").toUpperCase().match(/.{1,8}/g).join("-"));
+  return { codes, digests: codes.map((code) => digest(uid, code)) };
+}
+function recoveryDigest(uid, code) {
+  return /^[0-9a-f]{8}(?:-?[0-9a-f]{8}){3}$/i.test(code) ? digest(uid, code) : null;
+}
+function rp(req) {
+  const value = isProduction() ? process.env.PASSKEY_ORIGIN || "https://oldletters.vercel.app" : req.get("origin") || "http://localhost:3000";
+  const url = new URL(value);
+  if (isProduction() && (url.protocol !== "https:" || url.origin !== value)) throw Error("Passkey origin is not configured.");
+  if (!isProduction() && !["localhost", "127.0.0.1"].includes(url.hostname)) throw Error("Passkey origin unavailable.");
+  return { origin: url.origin, rpID: url.hostname };
+}
+var fresh = (req) => Boolean(req.user?.emailVerified && req.sessionId && req.sessionCreatedAt && Date.now() - new Date(req.sessionCreatedAt).getTime() < 15 * 6e4);
+async function pendingFirstFactor(req, res, uid, method, secure) {
+  const db = await getDb();
+  const id = random();
+  await db.collection("authChallenges").insertOne({ _id: id, purpose: "mfa-pending", userId: uid, method, expiresAt: new Date(Date.now() + 5 * 6e4) });
+  res.cookie(PENDING, id, { httpOnly: true, secure, sameSite: "strict", maxAge: 5 * 6e4, path: "/" });
+}
+function clearPending(res, secure) {
+  res.clearCookie(PENDING, { httpOnly: true, secure, sameSite: "strict", path: "/" });
+  res.clearCookie(LOGIN, { httpOnly: true, secure, sameSite: "strict", path: "/" });
+}
+async function challenge(req, purpose, options, binding = {}) {
+  const db = await getDb();
+  const id = random();
+  const { origin, rpID } = rp(req);
+  await db.collection("authChallenges").insertOne({ _id: id, purpose, origin, rpID, challenge: options.challenge, expiresAt: new Date(Date.now() + 5 * 6e4), ...binding });
+  return id;
+}
+async function take(id, purpose, binding = {}) {
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) return null;
+  const db = await getDb();
+  const filter = { _id: id, purpose, expiresAt: { $gt: /* @__PURE__ */ new Date() }, usedAt: { $exists: false }, ...binding };
+  const row = await db.collection("authChallenges").findOne(filter);
+  if (!row) return null;
+  const claim = await db.collection("authChallenges").updateOne(filter, { $set: { usedAt: /* @__PURE__ */ new Date() } });
+  return claim.modifiedCount === 1 ? row : null;
+}
+async function pending(req) {
+  const id = req.cookies?.[PENDING];
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) return null;
+  return (await getDb()).collection("authChallenges").findOne({ _id: id, purpose: "mfa-pending", usedAt: { $exists: false }, expiresAt: { $gt: /* @__PURE__ */ new Date() } });
+}
+async function authOptions(req, purpose, binding = {}, keys) {
+  const opts = await generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: "required", ...keys ? { allowCredentials: keys.map((k) => ({ id: k._id, transports: k.transports || [] })) } : {} });
+  return { options: opts, challengeId: await challenge(req, purpose, opts, binding) };
+}
+async function verifyAssertion(row, response, expectedUser) {
+  if (!row || typeof response?.id !== "string" || response.id.length > 2048) return null;
+  const db = await getDb();
+  const key = await db.collection("passkeys").findOne(credentialFilter(response.id));
+  if (!key || key.revokedAt || key.rpID !== row.rpID || expectedUser && key.userId !== expectedUser) return null;
+  const handle = response?.response?.userHandle;
+  if (!expectedUser && !handle || handle && handle !== Buffer.from(key.userId).toString("base64url")) return null;
+  const result = await verifyAuthenticationResponse({ response, expectedChallenge: row.challenge, expectedOrigin: row.origin, expectedRPID: row.rpID, requireUserVerification: true, credential: { id: key._id, publicKey: new Uint8Array(Buffer.from(key.publicKey, "base64url")), counter: key.counter, transports: key.transports } });
+  if (!result.verified || !result.authenticationInfo.userVerified) return null;
+  const changed = await db.collection("passkeys").updateOne({ _id: key._id, counter: key.counter, revokedAt: { $exists: false } }, { $set: { counter: result.authenticationInfo.newCounter, lastUsedAt: /* @__PURE__ */ new Date(), lastUseNonce: random() } });
+  if (changed.matchedCount === 0 || changed.modifiedCount !== 1) return null;
+  return key;
+}
+var cleanUser = (u) => ({ id: u._id.toString(), email: u.email, fullName: u.fullName, role: u.role || "USER", emailVerified: u.emailVerified === true, authProvider: u.authProvider });
+function registerPasskeyRoutes(app2, deps) {
+  const { requireAuth: requireAuth2, issueSession: issueSession2, secureCookie } = deps;
+  const fail = (res, status = 400, message = "Passkey verification could not be completed.") => res.status(status).json({ success: false, error: message });
+  const limited = async (req, res, bucket, uid) => await deps.rateLimit(req, res, "pk:" + bucket + ":" + deps.clientIp(req), 30, 15 * 6e4) && (!uid || await deps.rateLimit(req, res, "pk:" + bucket + ":user:" + uid, 12, 15 * 6e4));
+  app2.get("/api/auth/passkeys", requireAuth2, async (req, res) => {
+    try {
+      const db = await getDb();
+      const u = await db.collection("users").findOne({ _id: userId(req.user.id) });
+      const keys = await db.collection("passkeys").find({ userId: req.user.id, revokedAt: { $exists: false } }).toArray();
+      res.json({ success: true, mfaEnabled: u?.mfaEnabled === true, canEnroll: fresh(req), passkeys: keys.map((k) => ({ id: k._id, label: k.label, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt })) });
+    } catch {
+      fail(res, 503, "Passkey settings unavailable.");
+    }
+  });
+  app2.post("/api/auth/passkeys/register/options", requireAuth2, async (req, res) => {
+    try {
+      if (!fresh(req)) return fail(res, 403, "Sign in again with a verified account before enrolling a passkey.");
+      if (!await limited(req, res, "register", req.user.id)) return fail(res, 429, "Too many attempts.");
+      const db = await getDb(), keys = await db.collection("passkeys").find({ userId: req.user.id, revokedAt: { $exists: false } }).toArray();
+      if (keys.length >= 10) return fail(res, 400, "Passkey limit reached.");
+      const options = await generateRegistrationOptions({ rpName: "Old Letters", rpID: rp(req).rpID, userID: new Uint8Array(Buffer.from(req.user.id)), userName: req.user.email, userDisplayName: req.user.fullName, attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" }, excludeCredentials: keys.map((k) => ({ id: k._id, transports: k.transports || [] })) });
+      res.json({ success: true, options, challengeId: await challenge(req, "register", options, { userId: req.user.id, sid: req.sessionId }) });
+    } catch {
+      fail(res);
+    }
+  });
+  app2.post("/api/auth/passkeys/register/verify", requireAuth2, async (req, res) => {
+    try {
+      if (!fresh(req)) return fail(res, 403, "Fresh verified sign-in required.");
+      if (!await limited(req, res, "register-verify", req.user.id)) return fail(res, 429, "Too many attempts.");
+      const row = await take(req.body?.challengeId, "register", { userId: req.user.id, sid: req.sessionId });
+      if (!row) return fail(res, 403, "Registration challenge expired.");
+      const result = await verifyRegistrationResponse({ response: req.body.response, expectedChallenge: row.challenge, expectedOrigin: row.origin, expectedRPID: row.rpID, requireUserVerification: true });
+      if (!result.verified || !result.registrationInfo) return fail(res);
+      const { credential } = result.registrationInfo;
+      await (await getDb()).collection("passkeys").insertOne({ _id: credential.id, userId: req.user.id, rpID: row.rpID, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter, transports: credential.transports || [], label: "Passkey", createdAt: /* @__PURE__ */ new Date() });
+      res.json({ success: true });
+    } catch {
+      fail(res);
+    }
+  });
+  app2.post("/api/auth/passkeys/login/options", async (req, res) => {
+    try {
+      if (!await limited(req, res, "login")) return fail(res, 429, "Too many attempts.");
+      const payload = await authOptions(req, "login");
+      res.cookie(LOGIN, payload.challengeId, { httpOnly: true, secure: secureCookie(req), sameSite: "strict", maxAge: 5 * 6e4, path: "/" });
+      res.json({ success: true, ...payload });
+    } catch {
+      fail(res);
+    }
+  });
+  app2.post("/api/auth/passkeys/login/verify", async (req, res) => {
+    try {
+      if (!await limited(req, res, "login-verify")) return fail(res, 429, "Too many attempts.");
+      if (req.cookies?.[LOGIN] !== req.body?.challengeId) return fail(res, 403, "Challenge missing.");
+      const row = await take(req.body.challengeId, "login");
+      const key = await verifyAssertion(row, req.body.response);
+      if (!key) return fail(res, 401);
+      const user = await (await getDb()).collection("users").findOne({ _id: userId(key.userId) });
+      if (!user || user.emailVerified !== true || ["DELETED", "SUSPENDED"].includes(user.status)) return fail(res, 401);
+      if (user.mfaEnabled) return fail(res, 403, "Two-step sign-in enabled. Sign in with password, Google or email code first.");
+      if (!await issueSession2(req, res, cleanUser(user), "passkey")) return fail(res, 403, "Sign in with your first factor.");
+      clearPending(res, secureCookie(req));
+      res.json({ success: true, user: cleanUser(user) });
+    } catch {
+      fail(res, 401);
+    }
+  });
+  app2.post("/api/auth/mfa/cancel", async (req, res) => {
+    try {
+      const p = await pending(req);
+      if (p) await take(p._id, "mfa-pending", { userId: p.userId });
+      clearPending(res, secureCookie(req));
+      res.json({ success: true });
+    } catch {
+      fail(res, 503);
+    }
+  });
+  app2.get("/api/auth/mfa/status", async (req, res) => {
+    try {
+      res.json({ success: true, pending: Boolean(await pending(req)) });
+    } catch {
+      fail(res, 503);
+    }
+  });
+  app2.post("/api/auth/mfa/options", async (req, res) => {
+    try {
+      const p = await pending(req);
+      if (!p) return fail(res, 401, "Sign in again to continue.");
+      if (!await limited(req, res, "mfa", p.userId)) return fail(res, 429, "Too many attempts.");
+      const keys = await (await getDb()).collection("passkeys").find({ userId: p.userId, revokedAt: { $exists: false } }).toArray();
+      if (!keys.length) return fail(res, 403, "Use a recovery code.");
+      res.json({ success: true, ...await authOptions(req, "mfa", { pendingId: p._id, userId: p.userId }, keys) });
+    } catch {
+      fail(res);
+    }
+  });
+  async function finishMfa(req, res, p) {
+    const db = await getDb();
+    const claimed = await take(p._id, "mfa-pending", { userId: p.userId });
+    if (!claimed) return fail(res, 401, "Sign-in challenge expired.");
+    const user = await db.collection("users").findOne({ _id: userId(p.userId) });
+    if (!["password", "google", "otp"].includes(p.method) || !user || !user.mfaEnabled || !user.emailVerified || ["DELETED", "SUSPENDED"].includes(user.status)) return fail(res, 401);
+    await issueSession2(req, res, cleanUser(user), p.method, true);
+    clearPending(res, secureCookie(req));
+    return res.json({ success: true, user: cleanUser(user) });
+  }
+  app2.post("/api/auth/mfa/verify", async (req, res) => {
+    try {
+      const p = await pending(req);
+      if (!p) return fail(res, 401, "Sign in again.");
+      if (!await limited(req, res, "mfa-verify", p.userId)) return fail(res, 429, "Too many attempts.");
+      const row = await take(req.body?.challengeId, "mfa", { pendingId: p._id, userId: p.userId });
+      if (!await verifyAssertion(row, req.body.response, p.userId)) return fail(res, 401);
+      return await finishMfa(req, res, p);
+    } catch {
+      fail(res, 401);
+    }
+  });
+  app2.post("/api/auth/mfa/recover", async (req, res) => {
+    try {
+      const p = await pending(req);
+      if (!p) return fail(res, 401, "Sign in again.");
+      if (!await limited(req, res, "mfa-recover", p.userId)) return fail(res, 429, "Too many attempts.");
+      const hash = recoveryDigest(p.userId, String(req.body?.code || "").trim());
+      if (!hash) return fail(res, 401, "Invalid recovery code.");
+      const db = await getDb();
+      const changed = await db.collection("users").updateOne({ _id: userId(p.userId), mfaEnabled: true, mfaRecoveryHashes: hash }, { $pull: { mfaRecoveryHashes: hash } });
+      if (changed.modifiedCount !== 1) return fail(res, 401, "Invalid or used recovery code.");
+      return await finishMfa(req, res, p);
+    } catch {
+      fail(res, 401);
+    }
+  });
+  app2.post("/api/auth/mfa/settings/options", requireAuth2, async (req, res) => {
+    try {
+      if (!fresh(req)) return fail(res, 403, "Sign in again before changing two-step authentication.");
+      if (!await limited(req, res, "settings", req.user.id)) return fail(res, 429, "Too many attempts.");
+      const mode = req.body?.mode;
+      if (!["enable", "disable", "revoke"].includes(mode)) return fail(res);
+      const keys = await (await getDb()).collection("passkeys").find({ userId: req.user.id, revokedAt: { $exists: false } }).toArray();
+      if (!keys.length) return fail(res, 400, "Enroll a passkey first.");
+      const target = mode === "revoke" ? keys.find((k) => k._id === req.body.id) : void 0;
+      if (mode === "revoke" && !target) return fail(res, 400, "Unknown passkey.");
+      res.json({ success: true, ...await authOptions(req, "settings", { userId: req.user.id, sid: req.sessionId, mode, ...target ? { target: target._id } : {} }, keys) });
+    } catch {
+      fail(res);
+    }
+  });
+  app2.post("/api/auth/mfa/settings/verify", requireAuth2, async (req, res) => {
+    try {
+      if (!fresh(req)) return fail(res, 403, "Fresh verified sign-in required.");
+      if (!await limited(req, res, "settings-verify", req.user.id)) return fail(res, 429, "Too many attempts.");
+      const row = await take(req.body?.challengeId, "settings", { userId: req.user.id, sid: req.sessionId });
+      if (!row || !await verifyAssertion(row, req.body.response, req.user.id)) return fail(res, 403);
+      const db = await getDb();
+      if (row.mode === "revoke") {
+        const u = await db.collection("users").findOne({ _id: userId(req.user.id) });
+        if (!u || u.mfaEnabled) return fail(res, 403, "Disable two-step sign-in before removing passkeys.");
+        const result = await db.collection("passkeys").updateOne({ _id: row.target, userId: req.user.id, revokedAt: { $exists: false } }, { $set: { revokedAt: /* @__PURE__ */ new Date() } });
+        return result.modifiedCount === 1 ? res.json({ success: true }) : fail(res, 409, "Passkey already removed.");
+      }
+      const enabling = row.mode === "enable";
+      const recovery = enabling ? generateRecoveryCodes(req.user.id) : void 0;
+      if (enabling) await db.collection("userSessions").updateOne({ sid: req.sessionId, userId: req.user.id }, { $set: { mfaVerified: true } });
+      const changed = await db.collection("users").updateOne({ _id: userId(req.user.id), ...enabling ? { mfaEnabled: { $ne: true } } : { mfaEnabled: true } }, { $set: { mfaEnabled: enabling, mfaRecoveryHashes: recovery?.digests || [], updatedAt: /* @__PURE__ */ new Date() } });
+      if (changed.modifiedCount !== 1) return fail(res, 409, "Security settings already changed. Reload.");
+      await db.collection("userSessions").updateMany({ userId: req.user.id, sid: { $ne: req.sessionId }, revoked: { $ne: true } }, { $set: { revoked: true, revokedAt: /* @__PURE__ */ new Date() } });
+      res.json({ success: true, mfaEnabled: enabling, recoveryCodes: recovery?.codes });
+    } catch {
+      fail(res);
+    }
+  });
+}
+
 // src/lib/delivery.ts
 function parseToMs(val) {
   if (val === null || val === void 0 || val === "") return null;
@@ -3041,7 +3297,7 @@ app.use("/api", (req, res, next) => {
 });
 var adminEmail = process.env.ADMIN_EMAIL || "admin@old-letters.in";
 function hashSha2562(val) {
-  return crypto6.createHash("sha256").update(val).digest("hex");
+  return crypto7.createHash("sha256").update(val).digest("hex");
 }
 function getCookieSecurity(req) {
   if (process.env.NODE_ENV === "production") return true;
@@ -3065,15 +3321,22 @@ function clearSessionCookie(res, req) {
     res.clearCookie(name, { path: "/", secure, sameSite: "none" });
   }
 }
-async function issueSession(req, res, user, method) {
-  const sid = crypto6.randomBytes(32).toString("hex");
-  const token = signUserSession(user, method, sid);
+async function issueSession(req, res, user, method, mfaVerified = false) {
   const db = await getDb();
+  const identity = await db.collection("users").findOne({ _id: ObjectId.isValid(user.id) ? new ObjectId(user.id) : user.id });
+  if (identity?.mfaEnabled === true && !mfaVerified) {
+    clearSessionCookie(res, req);
+    if (["password", "google", "otp"].includes(method)) await pendingFirstFactor(req, res, user.id, method, getCookieSecurity(req));
+    return null;
+  }
+  const sid = crypto7.randomBytes(32).toString("hex");
+  const token = signUserSession(user, method, sid);
   const now = /* @__PURE__ */ new Date();
   await db.collection("userSessions").insertOne({
     sid,
     userId: user.id,
     method,
+    mfaVerified,
     createdAt: now,
     expiresAt: new Date(now.getTime() + 7 * 864e5),
     revoked: false,
@@ -3092,7 +3355,7 @@ var authenticateToken = async (req, res, next) => {
     const record = await db.collection("userSessions").findOne({ sid: decoded.sid, userId: decoded.id, revoked: { $ne: true }, expiresAt: { $gt: /* @__PURE__ */ new Date() } });
     if (!record) return next();
     const user = await db.collection("users").findOne({ _id: ObjectId.isValid(decoded.id) ? new ObjectId(decoded.id) : decoded.id });
-    if (!user || ["SUSPENDED", "DELETED"].includes(user.status) || user.email !== decoded.email) return next();
+    if (!user || ["SUSPENDED", "DELETED"].includes(user.status) || user.email !== decoded.email || user.mfaEnabled === true && record.mfaVerified !== true) return next();
     req.user = { id: user._id.toString(), email: user.email, fullName: user.fullName, avatarUrl: user.avatarUrl, role: user.role || "USER", authProvider: user.authProvider, emailVerified: user.emailVerified === true };
     req.sessionId = record.sid;
     req.sessionMethod = record.method;
@@ -3112,6 +3375,7 @@ var requireAuth = (req, res, next) => {
   }
   next();
 };
+registerPasskeyRoutes(app, { requireAuth, issueSession, rateLimit: checkDistributedRateLimit, clientIp: getClientIp, secureCookie: getCookieSecurity });
 async function verifyAdminServerSide(req) {
   if (!req.user?.id || !req.user.emailVerified || !["google", "otp", "test"].includes(req.sessionMethod || "")) return false;
   if (req.sessionMethod === "test" && !testOnly()) return false;
@@ -3142,6 +3406,61 @@ var requireAdmin = async (req, res, next) => {
   }
   next();
 };
+app.get("/api/user/draft-vault", requireAuth, async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    const row = await (await getDb()).collection("encryptedDraftVaults").findOne({ _id: req.user.id });
+    res.json({ success: true, version: row?.version || 0, envelope: row?.envelope });
+  } catch {
+    res.status(503).json({ success: false, error: "Draft vault unavailable." });
+  }
+});
+app.put("/api/user/draft-vault", requireAuth, async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    if (!await checkDistributedRateLimit(req, res, "draft-vault:" + req.user.id, 20, 15 * 6e4)) return res.status(429).json({ success: false, error: "Too many sync requests." });
+    const version = req.body?.version, parsed = ClientEnvelopeSchema.safeParse(req.body?.envelope);
+    if (!Number.isSafeInteger(version) || version < 0 || !parsed.success) return res.status(400).json({ success: false, error: "Invalid encrypted snapshot." });
+    const collection = (await getDb()).collection("encryptedDraftVaults"), uid = req.user.id;
+    if (version === 0) {
+      try {
+        await collection.insertOne({ _id: uid, version: 1, envelope: parsed.data, updatedAt: /* @__PURE__ */ new Date() });
+      } catch (e) {
+        if (e.code === 11e3) return res.status(409).json({ success: false, error: "Drafts changed on another device. Sync again." });
+        throw e;
+      }
+    } else {
+      const result = await collection.updateOne({ _id: uid, version }, { $set: { envelope: parsed.data, updatedAt: /* @__PURE__ */ new Date() }, $inc: { version: 1 } });
+      if (result.modifiedCount !== 1) return res.status(409).json({ success: false, error: "Drafts changed on another device. Sync again." });
+    }
+    res.json({ success: true, version: version + 1 });
+  } catch {
+    res.status(503).json({ success: false, error: "Draft sync unavailable." });
+  }
+});
+var publicAnalyticsPages = ["landing", "how-it-works", "privacy", "terms", "cookies"];
+app.post("/api/analytics/public-view", async (req, res) => {
+  try {
+    const page = req.body?.page;
+    if (typeof page !== "string" || !publicAnalyticsPages.includes(page) || Object.keys(req.body).length !== 1) return res.status(400).json({ success: false, error: "Invalid page." });
+    if (!await checkDistributedRateLimit(req, res, "public-view:" + getClientIp(req), 60, 15 * 6e4)) return res.status(429).json({ success: false, error: "Too many requests." });
+    const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    await (await getDb()).collection("publicDailyViews").updateOne({ _id: day + ":" + page }, { $inc: { count: 1 }, $setOnInsert: { day, page } }, { upsert: true });
+    res.json({ success: true });
+  } catch {
+    res.status(503).json({ success: false, error: "Analytics unavailable." });
+  }
+});
+app.get("/api/admin/public-analytics", requireAdmin, async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    const from = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    const rows = await (await getDb()).collection("publicDailyViews").find({ day: { $gte: from } }).sort({ day: -1 }).limit(155).toArray();
+    res.json({ success: true, rows: rows.map(({ day, page, count }) => ({ day, page, count })) });
+  } catch {
+    res.status(503).json({ success: false, error: "Analytics unavailable." });
+  }
+});
 function setRateLimitHeaders(res, status) {
   res.setHeader("RateLimit-Limit", status.limit.toString());
   res.setHeader("RateLimit-Remaining", status.remaining.toString());
@@ -3416,7 +3735,7 @@ app.post(["/api/newsletter/subscribe", "/api/subscribe"], async (req, res) => {
         message: "You are already subscribed to OLD-LETTERS dispatches. Thank you for your continued readership!"
       });
     }
-    const unsubscribeToken = crypto6.randomBytes(24).toString("hex");
+    const unsubscribeToken = crypto7.randomBytes(24).toString("hex");
     const unsubscribeUrl = `${APP_URL}/unsubscribe?token=${unsubscribeToken}&email=${encodeURIComponent(normalizedEmail)}`;
     if (existing && existing.status === "UNSUBSCRIBED") {
       await updateSubscriberDoc(normalizedEmail, {
@@ -3711,6 +4030,7 @@ app.post(["/api/auth/register", "/api/auth/signup", "/auth/register", "/auth/sig
       privacyVersion: newUser.privacyVersion
     };
     const sessionToken = await issueSession(req, res, userPayload, "password");
+    if (!sessionToken) return res.json({ success: true, mfaRequired: true });
     res.json({ success: true, token: testOnly() ? sessionToken : void 0, user: userPayload });
   } catch (err) {
     res.status(500).json({ success: false, error: "An unexpected postal bureau error occurred. Please try again." });
@@ -3768,6 +4088,7 @@ app.post(["/api/auth/login", "/auth/login"], async (req, res) => {
       privacyVersion: user.privacyVersion
     };
     const sessionToken = await issueSession(req, res, userPayload, "password");
+    if (!sessionToken) return res.json({ success: true, mfaRequired: true });
     res.json({ success: true, token: testOnly() ? sessionToken : void 0, user: userPayload });
   } catch (err) {
     res.status(500).json({ success: false, error: "An unexpected postal bureau error occurred. Please try again." });
@@ -3800,7 +4121,7 @@ app.get(["/api/auth/google", "/auth/google"], (req, res, next) => {
     termsVersion: req.query.termsVersion || CURRENT_TERMS_VERSION,
     privacyVersion: req.query.privacyVersion || CURRENT_PRIVACY_VERSION,
     timestamp: Date.now(),
-    nonce: crypto6.randomBytes(32).toString("hex")
+    nonce: crypto7.randomBytes(32).toString("hex")
   };
   res.cookie("oldletters_oauth_consent", JSON.stringify(consentPayload), {
     httpOnly: true,
@@ -3857,8 +4178,8 @@ app.get(["/api/auth/google/callback", "/auth/google/callback"], (req, res, next)
       });
     }
     try {
-      await issueSession(req, res, user, "google");
-      res.redirect("/?auth=google_success");
+      const session = await issueSession(req, res, user, "google");
+      res.redirect(session ? "/?auth=google_success" : "/?auth=mfa_required");
     } catch {
       res.redirect("/?auth=error");
     }
@@ -3991,6 +4312,7 @@ app.post(["/api/auth/logout", "/auth/logout"], async (req, res) => {
   try {
     if (req.sessionId) await (await getDb()).collection("userSessions").updateOne({ sid: req.sessionId }, { $set: { revoked: true, revokedAt: /* @__PURE__ */ new Date() } });
     clearSessionCookie(res, req);
+    clearPending(res, getCookieSecurity(req));
     res.json({ success: true, message: "Logged out successfully." });
   } catch {
     res.status(503).json({ success: false, error: "Could not revoke session. Please retry." });
@@ -4022,12 +4344,12 @@ app.get(["/api/user/bureau-summary", "/api/bureau/summary"], requireAuth, async 
     const recipientsColl = db.collection("letterRecipients");
     const paymentsColl = db.collection("payments");
     const usersColl = db.collection("users");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const userEmail = (req.user.email || "").toLowerCase();
     const sentCount = await lettersColl.countDocuments({
       $or: [
-        { senderId: userId },
-        ...ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : [],
+        { senderId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ senderId: new ObjectId(userId2) }] : [],
         ...req.user.emailVerified ? [{ senderEmail: userEmail, senderId: { $exists: false } }] : []
       ]
     });
@@ -4042,8 +4364,8 @@ app.get(["/api/user/bureau-summary", "/api/bureau/summary"], requireAuth, async 
     const now = /* @__PURE__ */ new Date();
     const sentInTransit = await lettersColl.countDocuments({
       $or: [
-        { senderId: userId },
-        ...ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : [],
+        { senderId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ senderId: new ObjectId(userId2) }] : [],
         ...req.user.emailVerified ? [{ senderEmail: userEmail, senderId: { $exists: false } }] : []
       ],
       status: { $in: ["SCHEDULED", "IN_TRANSIT"] },
@@ -4059,8 +4381,8 @@ app.get(["/api/user/bureau-summary", "/api/bureau/summary"], requireAuth, async 
     const inTransitCount = sentInTransit + receivedInTransit;
     const sentDelivered = await lettersColl.countDocuments({
       $or: [
-        { senderId: userId },
-        ...ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : [],
+        { senderId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ senderId: new ObjectId(userId2) }] : [],
         ...req.user.emailVerified ? [{ senderEmail: userEmail, senderId: { $exists: false } }] : []
       ],
       status: { $in: ["DELIVERED", "OPENED"] }
@@ -4075,15 +4397,15 @@ app.get(["/api/user/bureau-summary", "/api/bureau/summary"], requireAuth, async 
     const deliveredCount = sentDelivered + receivedDelivered;
     const payments = await paymentsColl.find({
       $or: [
-        { userId },
-        ...ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : []
+        { userId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ userId: new ObjectId(userId2) }] : []
       ],
       status: { $in: ["APPROVED", "PAID"] }
     }).toArray();
     const totalSpent = payments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
     let userDoc = null;
-    if (ObjectId.isValid(userId)) {
-      userDoc = await usersColl.findOne({ _id: new ObjectId(userId) });
+    if (ObjectId.isValid(userId2)) {
+      userDoc = await usersColl.findOne({ _id: new ObjectId(userId2) });
     }
     if (!userDoc) {
       userDoc = await usersColl.findOne({ email: userEmail });
@@ -4098,7 +4420,7 @@ app.get(["/api/user/bureau-summary", "/api/bureau/summary"], requireAuth, async 
         totalSpent
       },
       user: {
-        id: userDoc?._id ? userDoc._id.toString() : userId,
+        id: userDoc?._id ? userDoc._id.toString() : userId2,
         email: userDoc?.email || req.user.email,
         fullName: userDoc?.fullName || req.user.fullName || req.user.email?.split("@")[0] || "Correspondent",
         avatarUrl: userDoc?.avatarUrl || req.user.avatarUrl,
@@ -4136,7 +4458,7 @@ app.put(["/api/user/profile", "/api/profile"], requireAuth, async (req, res) => 
     }
     const db = await getDb();
     const usersColl = db.collection("users");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const updateFields = {
       fullName,
       updatedAt: /* @__PURE__ */ new Date()
@@ -4144,15 +4466,15 @@ app.put(["/api/user/profile", "/api/profile"], requireAuth, async (req, res) => 
     if (avatarUrl !== void 0) {
       updateFields.avatarUrl = avatarUrl;
     }
-    let filter = { _id: userId };
-    if (ObjectId.isValid(userId)) {
-      filter = { _id: new ObjectId(userId) };
+    let filter = { _id: userId2 };
+    if (ObjectId.isValid(userId2)) {
+      filter = { _id: new ObjectId(userId2) };
     }
     await usersColl.updateOne(filter, { $set: updateFields });
     req.user.fullName = fullName;
     if (avatarUrl !== void 0) req.user.avatarUrl = avatarUrl;
     const updatedUserPayload = {
-      id: userId,
+      id: userId2,
       email: req.user.email,
       fullName,
       avatarUrl: avatarUrl !== void 0 ? avatarUrl : req.user.avatarUrl,
@@ -4164,7 +4486,7 @@ app.put(["/api/user/profile", "/api/profile"], requireAuth, async (req, res) => 
       success: true,
       message: "Correspondent profile updated.",
       user: {
-        id: userId,
+        id: userId2,
         email: req.user.email,
         fullName,
         avatarUrl: avatarUrl !== void 0 ? avatarUrl : req.user.avatarUrl,
@@ -4190,10 +4512,10 @@ app.put(["/api/user/preferences", "/api/preferences"], requireAuth, async (req, 
     };
     const db = await getDb();
     const usersColl = db.collection("users");
-    const userId = req.user.id;
-    let filter = { _id: userId };
-    if (ObjectId.isValid(userId)) {
-      filter = { _id: new ObjectId(userId) };
+    const userId2 = req.user.id;
+    let filter = { _id: userId2 };
+    if (ObjectId.isValid(userId2)) {
+      filter = { _id: new ObjectId(userId2) };
     }
     await usersColl.updateOne(filter, {
       $set: {
@@ -4218,10 +4540,10 @@ app.put(["/api/user/password", "/api/password"], requireAuth, async (req, res) =
     }
     const db = await getDb();
     const usersColl = db.collection("users");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     let user = null;
-    if (ObjectId.isValid(userId)) {
-      user = await usersColl.findOne({ _id: new ObjectId(userId) });
+    if (ObjectId.isValid(userId2)) {
+      user = await usersColl.findOne({ _id: new ObjectId(userId2) });
     }
     if (!user) {
       user = await usersColl.findOne({ email: req.user.email.toLowerCase() });
@@ -4263,19 +4585,19 @@ app.get(["/api/user/export-data", "/api/export-data"], requireAuth, async (req, 
     const usersColl = db.collection("users");
     const lettersColl = db.collection("letters");
     const paymentsColl = db.collection("payments");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const userEmail = (req.user.email || "").toLowerCase();
     let userDoc = null;
-    if (ObjectId.isValid(userId)) {
-      userDoc = await usersColl.findOne({ _id: new ObjectId(userId) });
+    if (ObjectId.isValid(userId2)) {
+      userDoc = await usersColl.findOne({ _id: new ObjectId(userId2) });
     }
     if (!userDoc) {
       userDoc = await usersColl.findOne({ email: userEmail });
     }
     const sentLetters = await lettersColl.find({
       $or: [
-        { senderId: userId },
-        ...ObjectId.isValid(userId) ? [{ senderId: new ObjectId(userId) }] : [],
+        { senderId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ senderId: new ObjectId(userId2) }] : [],
         ...req.user.emailVerified ? [{ senderEmail: userEmail, senderId: { $exists: false } }] : []
       ]
     }).sort({ createdAt: -1 }).toArray();
@@ -4285,18 +4607,18 @@ app.get(["/api/user/export-data", "/api/export-data"], requireAuth, async (req, 
     }).sort({ createdAt: -1 }).toArray() : [];
     const payments = await paymentsColl.find({
       $or: [
-        { userId },
-        ...ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : []
+        { userId: userId2 },
+        ...ObjectId.isValid(userId2) ? [{ userId: new ObjectId(userId2) }] : []
       ]
     }).sort({ createdAt: -1 }).toArray();
     const exportPayload = {
       exportMetadata: {
         service: "OLD-LETTERS Correspondence Bureau",
-        registryReference: `OL-EXP-${userId.slice(-6).toUpperCase()}`,
+        registryReference: `OL-EXP-${userId2.slice(-6).toUpperCase()}`,
         exportedAt: (/* @__PURE__ */ new Date()).toISOString()
       },
       profile: {
-        id: userId,
+        id: userId2,
         fullName: userDoc?.fullName || req.user.fullName,
         email: userEmail,
         authProvider: userDoc?.authProvider || req.user.authProvider,
@@ -4355,7 +4677,7 @@ app.get(["/api/user/export-data", "/api/export-data"], requireAuth, async (req, 
       }))
     };
     res.setHeader("Content-Type", "application/json");
-    res.setHeader("Content-Disposition", `attachment; filename="old-letters-bureau-${userId.slice(-6)}.json"`);
+    res.setHeader("Content-Disposition", `attachment; filename="old-letters-bureau-${userId2.slice(-6)}.json"`);
     res.send(JSON.stringify(exportPayload, null, 2));
   } catch (err) {
     res.status(500).json({ success: false, error: "An unexpected postal bureau error occurred. Please try again." });
@@ -4372,10 +4694,10 @@ app.delete(["/api/user/account", "/api/account"], requireAuth, async (req, res) 
     }
     const db = await getDb();
     const usersColl = db.collection("users");
-    const userId = req.user.id;
-    let filter = { _id: userId };
-    if (ObjectId.isValid(userId)) {
-      filter = { _id: new ObjectId(userId) };
+    const userId2 = req.user.id;
+    let filter = { _id: userId2 };
+    if (ObjectId.isValid(userId2)) {
+      filter = { _id: new ObjectId(userId2) };
     }
     await usersColl.updateOne(filter, {
       $set: {
@@ -4494,6 +4816,7 @@ app.post("/api/auth/verify-otp", async (req, res) => {
       emailVerified: true
     };
     const sessionToken = await issueSession(req, res, userPayload, "otp");
+    if (!sessionToken) return res.json({ success: true, mfaRequired: true });
     res.json({
       success: true,
       token: testOnly() ? sessionToken : void 0,
@@ -4611,6 +4934,8 @@ async function mapLetterDocToResponse(ltr, db, reqUser) {
     trackingCode: ltr.trackingCode,
     type: ltr.letterType,
     allowReply: ltr.allowReply === true,
+    privateEnvelope: ltr.privateEnvelope,
+    oneTimeRead: ltr.oneTimeRead === true,
     openWhen: isOpenWhenPrompt(ltr.openWhen) ? ltr.openWhen : void 0,
     sealStyle: sealStyle(ltr.sealStyle),
     stampStyle: stampStyle(ltr.stampStyle),
@@ -4812,7 +5137,7 @@ app.post(["/api/letters/draft", "/api/letters/save-draft"], requireAuth, async (
       });
     }
     const newId = new ObjectId();
-    const trackingCode = "OL-" + crypto6.randomBytes(8).toString("hex").toUpperCase();
+    const trackingCode = "OL-" + crypto7.randomBytes(8).toString("hex").toUpperCase();
     const draftDoc = {
       _id: newId,
       senderId,
@@ -4872,11 +5197,21 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       });
     }
     const input = parseResult.data;
+    if (input.privateEnvelope || input.oneTimeRead) {
+      if (input.status !== "SCHEDULED" || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || Array.isArray(req.body.attachments) && req.body.attachments.length) return res.status(400).json({ success: false, error: "Private-key and one-time letters support text-only scheduled correspondence." });
+      if (input.privateEnvelope && input.oneTimeRead) return res.status(400).json({ success: false, error: "Choose private-key encryption or one-time reading, not both." });
+      if (input.privateEnvelope) {
+        input.greeting = "Encrypted letter";
+        input.content = "Encrypted letter \u2014 unlock locally.";
+        input.signoff = "Encrypted";
+        input.signature = void 0;
+      }
+    }
     if (input.allowReply && !req.user.emailVerified) return res.status(403).json({ success: false, error: "Verify your email before enabling Pen Pal replies." });
     if (input.openWhen && input.type !== "OPEN WHEN") return res.status(400).json({ success: false, error: "Open When prompts belong to Open When letters." });
     if (input.content.length > 1e5 || input.greeting.length > 1e3 || input.signoff.length > 1e3 || req.body.attachments !== void 0 && (!Array.isArray(req.body.attachments) || JSON.stringify(req.body.attachments).length > 1e6)) return res.status(400).json({ success: false, error: "Letter content or enclosures exceed the permitted size." });
-    const trackingCode = "OL-" + crypto6.randomBytes(8).toString("hex").toUpperCase();
-    const rawDeliveryToken = crypto6.randomBytes(32).toString("hex");
+    const trackingCode = "OL-" + crypto7.randomBytes(8).toString("hex").toUpperCase();
+    const rawDeliveryToken = crypto7.randomBytes(32).toString("hex");
     const tokenHash = hashSha2562(rawDeliveryToken);
     let passphraseHash = void 0;
     if (input.passphrase) {
@@ -4930,6 +5265,8 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       recipientName,
       letterType: input.type,
       allowReply: input.allowReply === true,
+      privateEnvelope: input.privateEnvelope,
+      oneTimeRead: input.oneTimeRead === true,
       openWhen: input.type === "OPEN WHEN" ? input.openWhen : void 0,
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
@@ -5117,6 +5454,8 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       trackingCode,
       type: input.type,
       allowReply: input.allowReply === true,
+      privateEnvelope: input.privateEnvelope,
+      oneTimeRead: input.oneTimeRead === true,
       openWhen: input.type === "OPEN WHEN" ? input.openWhen : void 0,
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
@@ -5167,9 +5506,9 @@ app.get("/api/letters/:id", requireAuth, async (req, res) => {
     if (!letter) {
       return res.status(404).json({ success: false, error: "Letter not found." });
     }
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const userEmail = (req.user.email || "").toLowerCase();
-    const isSender = letter.senderId?.toString() === userId || ObjectId.isValid(userId) && letter.senderId?.toString() === new ObjectId(userId).toString() || !letter.senderId && req.user.emailVerified && letter.senderEmail?.toLowerCase() === userEmail;
+    const isSender = letter.senderId?.toString() === userId2 || ObjectId.isValid(userId2) && letter.senderId?.toString() === new ObjectId(userId2).toString() || !letter.senderId && req.user.emailVerified && letter.senderEmail?.toLowerCase() === userEmail;
     const isRecipient = req.user.emailVerified && letter.recipientEmail?.toLowerCase() === userEmail;
     if (!isSender && !isRecipient) {
       return res.status(403).json({ success: false, error: "Access denied to this correspondence." });
@@ -5249,7 +5588,7 @@ app.post("/api/letters/:id/post", requireAuth, async (req, res) => {
     const existingToken = await tokensColl.findOne({ letterId: letter._id });
     let rawDeliveryToken = readDeliveryToken(existingToken) || "";
     if (!existingToken) {
-      rawDeliveryToken = crypto6.randomBytes(32).toString("hex");
+      rawDeliveryToken = crypto7.randomBytes(32).toString("hex");
       const tokenHash = hashSha2562(rawDeliveryToken);
       await tokensColl.insertOne({
         _id: new ObjectId(),
@@ -5514,6 +5853,7 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
       return res.status(404).json({ success: false, error: "Correspondence not found or delivery link expired." });
     }
     const { letter, recipient, tokenHash, legacyAlias, verificationMethod } = resolved;
+    if (letter.oneTimeRead && letter.oneTimeConsumedAt) return res.status(410).json({ success: false, error: "This one-time letter has already been opened." });
     if (letter.status === "CANCELLED") {
       return res.status(410).json({
         success: false,
@@ -5548,7 +5888,7 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
       }
     }
     const isVerifiedSession = isArrived && isRecipientSessionVerified(req, letter._id.toString(), tokenHash);
-    const isAuthorizedToRead = isVerifiedSession || verificationMethod === "open";
+    const isAuthorizedToRead = !letter.oneTimeRead && (isVerifiedSession || verificationMethod === "open");
     if (!isArrived) {
       return res.json({
         success: true,
@@ -5575,6 +5915,8 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           remainingMs,
           remainingSeconds,
           remainingHours,
+          privateEnvelope: Boolean(letter.privateEnvelope),
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -5659,6 +6001,8 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           remainingMs: 0,
           remainingSeconds: 0,
           remainingHours: 0,
+          privateEnvelope: Boolean(letter.privateEnvelope),
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -5670,6 +6014,8 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
           trackingCode: letter.trackingCode,
           type: letter.letterType,
           allowReply: letter.allowReply === true,
+          privateEnvelope: letter.privateEnvelope,
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -5717,6 +6063,8 @@ app.get(["/api/delivery/token/:token", "/api/letter/:token"], async (req, res) =
         remainingMs: 0,
         remainingSeconds: 0,
         remainingHours: 0,
+        privateEnvelope: Boolean(letter.privateEnvelope),
+        oneTimeRead: letter.oneTimeRead === true,
         openWhen: !legacyAlias && isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
         sealStyle: sealStyle(letter.sealStyle),
         stampStyle: stampStyle(letter.stampStyle),
@@ -5836,6 +6184,7 @@ app.post(["/api/delivery/verify", "/api/delivery/verify/:token", "/api/delivery/
       return res.status(404).json({ success: false, error: "Correspondence not found or link expired." });
     }
     const { letter, recipient, tokenHash, verificationMethod } = resolved;
+    if (letter.oneTimeRead && letter.oneTimeConsumedAt) return res.status(410).json({ success: false, error: "This one-time letter has already been opened." });
     if (letter.status === "CANCELLED") return res.status(410).json({ success: false, error: "Letter cancelled." });
     if (requestedMethod !== verificationMethod) return res.status(403).json({ success: false, error: "Required recipient verification method must be used." });
     const clientIp = getClientIp(req);
@@ -5963,6 +6312,10 @@ app.post(["/api/delivery/verify", "/api/delivery/verify/:token", "/api/delivery/
       } : letter.personalMessage?.mediaStatus === "REJECTED" || approvedPayment?.status === "REJECTED" ? {
         mediaStatus: "REJECTED"
       } : null;
+      if (letter.oneTimeRead) {
+        const claim = await lettersColl.updateOne({ _id: letter._id, oneTimeRead: true, oneTimeConsumedAt: { $exists: false } }, { $set: { oneTimeConsumedAt: /* @__PURE__ */ new Date() } });
+        if (claim.modifiedCount !== 1) return res.status(410).json({ success: false, error: "This one-time letter has already been opened." });
+      }
       return res.json({
         success: true,
         recipientAccessToken: testOnly() ? recipientAccessToken : void 0,
@@ -5971,6 +6324,8 @@ app.post(["/api/delivery/verify", "/api/delivery/verify/:token", "/api/delivery/
           trackingCode: letter.trackingCode,
           type: letter.letterType,
           allowReply: letter.allowReply === true,
+          privateEnvelope: letter.privateEnvelope,
+          oneTimeRead: letter.oneTimeRead === true,
           openWhen: isOpenWhenPrompt(letter.openWhen) ? letter.openWhen : void 0,
           sealStyle: sealStyle(letter.sealStyle),
           stampStyle: stampStyle(letter.stampStyle),
@@ -6127,8 +6482,8 @@ async function runDeliveryScheduler(db) {
       }
     }
   }
-  const pending = await lettersColl.find({ arrivalDispatchPending: true, arrivalDispatchExpiresAt: { $gt: now }, status: { $in: ["DELIVERED", "OPENED", "COMPLETED"] } }).limit(50).toArray();
-  for (const letter of pending) {
+  const pending2 = await lettersColl.find({ arrivalDispatchPending: true, arrivalDispatchExpiresAt: { $gt: now }, status: { $in: ["DELIVERED", "OPENED", "COMPLETED"] } }).limit(50).toArray();
+  for (const letter of pending2) {
     try {
       const rcpt = await recipientContext(letter);
       const original = await eventsColl.findOne({ letterId: letter._id, eventType: "RECIPIENT_ARRIVAL_EMAIL_SENT" });
@@ -6350,7 +6705,7 @@ app.post(["/api/payments", "/api/payments/create", "/payments", "/payments/creat
     const paymentsColl = db.collection("payments");
     const lettersColl = db.collection("letters");
     const eventsColl = db.collection("deliveryEvents");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const userEmail = (req.user.email || "").toLowerCase();
     let letter = null;
     if (input.letterId) {
@@ -6362,7 +6717,7 @@ app.post(["/api/payments", "/api/payments/create", "/payments", "/payments/creat
       }
       letter = await lettersColl.findOne({ $or: letterConds });
       if (letter) {
-        const isOwner = letter.senderId?.toString() === userId.toString() || ObjectId.isValid(userId) && letter.senderId?.toString() === new ObjectId(userId).toString();
+        const isOwner = letter.senderId?.toString() === userId2.toString() || ObjectId.isValid(userId2) && letter.senderId?.toString() === new ObjectId(userId2).toString();
         if (!isOwner) {
           return res.status(403).json({
             success: false,
@@ -6387,8 +6742,8 @@ app.post(["/api/payments", "/api/payments/create", "/payments", "/payments/creat
     const existingPayment = await paymentsColl.findOne({
       upiReference: cleanUpi,
       $or: [
-        { userId: userId.toString() },
-        ...ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : []
+        { userId: userId2.toString() },
+        ...ObjectId.isValid(userId2) ? [{ userId: new ObjectId(userId2) }] : []
       ]
     });
     const recipientEmail = (input.recipientEmail || letter?.recipientEmail || "").toLowerCase();
@@ -6433,7 +6788,7 @@ app.post(["/api/payments", "/api/payments/create", "/payments", "/payments/creat
       _id: paymentId,
       paymentId: paymentIdStr,
       letterId: letter ? letter._id.toString() : input.letterId || void 0,
-      userId: userId.toString(),
+      userId: userId2.toString(),
       userEmail,
       senderName,
       recipientEmail,
@@ -6511,7 +6866,7 @@ app.post(["/api/payments", "/api/payments/create", "/payments", "/payments/creat
         id: paymentId.toString(),
         paymentId: paymentIdStr,
         letterId: paymentRecord.letterId || null,
-        userId: userId.toString(),
+        userId: userId2.toString(),
         userEmail,
         senderName,
         recipientEmail,
@@ -6552,7 +6907,7 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
     const paymentsColl = db.collection("payments");
     const lettersColl = db.collection("letters");
     const mediaMetadataColl = db.collection("mediaMetadata");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const now = /* @__PURE__ */ new Date();
     if (!rawId || rawId === "undefined" || rawId === "null") {
       return res.status(400).json({
@@ -6589,8 +6944,8 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
       payment = await paymentsColl.findOne(
         {
           $or: [
-            { userId: userId.toString() },
-            ...ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : [],
+            { userId: userId2.toString() },
+            ...ObjectId.isValid(userId2) ? [{ userId: new ObjectId(userId2) }] : [],
             ...req.user?.emailVerified && req.user?.email ? [{ userEmail: req.user.email.toLowerCase(), userId: { $exists: false } }] : []
           ],
           status: "PENDING"
@@ -6604,7 +6959,7 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
         error: `Associated payment record not found. Please ensure payment is submitted before uploading media.`
       });
     }
-    const isOwner = payment.userId?.toString() === userId.toString() || ObjectId.isValid(userId) && payment.userId?.toString() === new ObjectId(userId).toString();
+    const isOwner = payment.userId?.toString() === userId2.toString() || ObjectId.isValid(userId2) && payment.userId?.toString() === new ObjectId(userId2).toString();
     const isAdmin = await verifyAdminServerSide(req);
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ success: false, error: "Access denied: You can only attach media to your own payment." });
@@ -6626,7 +6981,7 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
     if (!ipAllowed) {
       return res.status(429).json({ success: false, error: "Too many media uploads from this network. Please wait an hour." });
     }
-    const userAllowed = await checkDistributedRateLimit(req, res, `user:media_upload:${userId}`, 20, 60 * 60 * 1e3);
+    const userAllowed = await checkDistributedRateLimit(req, res, `user:media_upload:${userId2}`, 20, 60 * 60 * 1e3);
     if (!userAllowed) {
       return res.status(429).json({ success: false, error: "Media upload quota reached. Please wait an hour." });
     }
@@ -6645,12 +7000,12 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
     }
     mimeType = sigCheck.detectedMime;
     const mediaType = payment.mediaType || (mimeType.toLowerCase().includes("video") ? "VIDEO" : "VOICE");
-    const storageKey = `media_${Date.now()}_${crypto6.randomBytes(8).toString("hex")}`;
+    const storageKey = `media_${Date.now()}_${crypto7.randomBytes(8).toString("hex")}`;
     const filename = `${storageKey}.${mediaType === "VIDEO" ? "webm" : "webm"}`;
     const gridResult = await uploadGridFSBuffer("letterMedia", filename, buffer, {
       paymentId: payment._id.toString(),
       letterId: payment.letterId || "",
-      userId: userId.toString(),
+      userId: userId2.toString(),
       mimeType,
       mediaType,
       durationSeconds
@@ -6659,7 +7014,7 @@ app.post(["/api/payments/:id/media", "/api/letters/:id/media", "/payments/:id/me
       _id: new ObjectId(),
       letterId: payment.letterId || "",
       paymentId: payment._id.toString(),
-      userId: userId.toString(),
+      userId: userId2.toString(),
       mediaType,
       mediaStatus: "PENDING",
       storageKey,
@@ -6756,6 +7111,7 @@ app.get(["/api/delivery/media/:token", "/api/delivery/media/:token/:storageKey",
     const resolved = await resolveLetterFromToken(token, db);
     if (!resolved) return res.status(404).json({ success: false, error: "Invalid delivery token." });
     const { letter, tokenHash, verificationMethod } = resolved;
+    if (letter.oneTimeRead || letter.privateEnvelope) return res.status(403).json({ success: false, error: "Text-only correspondence has no media enclosures." });
     if (letter.status === "CANCELLED") return res.status(410).json({ success: false, error: "Letter cancelled." });
     const nowMs = Date.now();
     const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);
@@ -6823,12 +7179,12 @@ app.get("/api/user/media/:storageKey", requireAuth, async (req, res) => {
     const storageKey = req.params.storageKey;
     const db = await getDb();
     const mediaColl = db.collection("mediaMetadata");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const media = await mediaColl.findOne({ storageKey });
     if (!media || !media.gridFsFileId) {
       return res.status(404).json({ success: false, error: "Media recording not found." });
     }
-    const isOwner = media.userId?.toString() === userId.toString() || ObjectId.isValid(userId) && media.userId?.toString() === new ObjectId(userId).toString();
+    const isOwner = media.userId?.toString() === userId2.toString() || ObjectId.isValid(userId2) && media.userId?.toString() === new ObjectId(userId2).toString();
     const isAdmin = await verifyAdminServerSide(req);
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ success: false, error: "Access denied to this media recording." });
@@ -6854,11 +7210,11 @@ app.get(["/api/payments", "/api/user/payments", "/payments", "/user/payments"], 
     const db = await getDb();
     const paymentsColl = db.collection("payments");
     const lettersColl = db.collection("letters");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const query = {
       $or: [
-        { userId: userId.toString() },
-        ...ObjectId.isValid(userId) ? [{ userId: new ObjectId(userId) }] : [],
+        { userId: userId2.toString() },
+        ...ObjectId.isValid(userId2) ? [{ userId: new ObjectId(userId2) }] : [],
         ...req.user?.emailVerified && req.user?.email ? [{ userEmail: req.user.email.toLowerCase(), userId: { $exists: false } }] : []
       ]
     };
@@ -6935,7 +7291,7 @@ app.get(["/api/payments/:id", "/payments/:id"], requireAuth, async (req, res) =>
     const db = await getDb();
     const paymentsColl = db.collection("payments");
     const lettersColl = db.collection("letters");
-    const userId = req.user.id;
+    const userId2 = req.user.id;
     const paymentId = req.params.id;
     let payment = null;
     if (ObjectId.isValid(paymentId)) {
@@ -6950,7 +7306,7 @@ app.get(["/api/payments/:id", "/payments/:id"], requireAuth, async (req, res) =>
       return res.status(404).json({ success: false, error: "Payment record not found." });
     }
     const isAdmin = await verifyAdminServerSide(req);
-    const isOwner = payment.userId?.toString() === userId.toString() || ObjectId.isValid(userId) && payment.userId?.toString() === new ObjectId(userId).toString();
+    const isOwner = payment.userId?.toString() === userId2.toString() || ObjectId.isValid(userId2) && payment.userId?.toString() === new ObjectId(userId2).toString();
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ success: false, error: "Access denied to this payment record." });
     }

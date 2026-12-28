@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Auth7 from '../../../components/ui';
+import {passkeyAction,privateApi} from '../../lib/passkey-client';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -22,6 +23,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   promptSubtitle,
   onGuestPreview,
 }) => {
+  const [pending,setPending]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[code,setCode]=useState('');
+  useEffect(()=>{if(!isOpen){setPending(false);setCode('');setError('');return;}let active=true;privateApi('/auth/mfa/status').then(result=>{if(active&&result.pending)setPending(true)}).catch(()=>{});return()=>{active=false}},[isOpen]);
+  const complete=async(kind:'login'|'mfa'|'recover')=>{setBusy(true);setError('');try{const result=kind==='recover'?await privateApi('/auth/mfa/recover',{code}):await passkeyAction(kind==='login'?'/auth/passkeys/login':'/auth/mfa');if(!result.user)throw Error('Sign-in did not complete.');onSuccess(result.user);onClose()}catch(e:any){setError(e.message||'Sign-in could not be completed.')}finally{setBusy(false)}};
   // Close on Escape key
   useEffect(() => {
     if (!isOpen) return;
@@ -60,7 +64,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </svg>
         </button>
 
-        <Auth7
+        {pending?<div className="max-w-lg mx-auto p-8 sm:p-14 space-y-4"><h2 className="text-3xl font-serif text-teal-950">Verify your identity</h2><p className="text-sm text-stone-600">Your account requires a second sign-in step.</p><button disabled={busy} onClick={()=>void complete('mfa')} className="w-full bg-teal-900 text-white rounded-md p-3">Verify with passkey</button><label className="block text-sm">Or enter a saved recovery code<input className="block w-full border border-stone-300 rounded-md p-3 mt-2" autoComplete="off" value={code} onChange={e=>setCode(e.target.value)}/></label><button disabled={busy||!code} className="w-full border border-teal-900 rounded-md p-3 text-teal-900 disabled:opacity-50" onClick={()=>void complete('recover')}>Use recovery code</button><button className="text-sm underline" onClick={async()=>{await privateApi('/auth/mfa/cancel',{}).catch(()=>{});setPending(false);setError('');setCode('')}}>Start again</button></div>:<><Auth7
           initialMode={initialMode}
           initialError={initialError}
           promptTitle={promptTitle}
@@ -71,7 +75,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             onClose();
           }}
           onCancel={onClose}
-        />
+          onMfaRequired={()=>setPending(true)}
+        /><div className="border-t border-stone-200 px-6 py-4 text-center"><button className="text-sm font-medium text-teal-900 underline underline-offset-4 disabled:opacity-50" disabled={busy} onClick={()=>void complete('login')}>Sign in with a passkey</button></div></>}
+        {error&&<p className="p-4 text-center text-sm text-red-800" role="alert">{error}</p>}
       </div>
     </div>
   );

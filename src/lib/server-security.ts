@@ -32,7 +32,7 @@ export function otpMatches(stored: string, purpose: string, recipient: string, c
     crypto.createHash('sha256').update(code).digest('hex');
   return secureEqual(stored, actual);
 }
-export function signUserSession(user: {id:string; email:string}, method: 'password'|'google'|'otp'|'test', sid: string): string {
+export function signUserSession(user: {id:string; email:string}, method: 'password'|'google'|'otp'|'test'|'passkey', sid: string): string {
   return jwt.sign({id:user.id,email:user.email,scope:'user_session',method,sid}, sessionKey(), {
     algorithm:'HS256', issuer:ISSUER, audience:'user', expiresIn:'7d', jwtid:sid,
   });

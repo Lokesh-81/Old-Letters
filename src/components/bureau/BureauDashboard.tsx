@@ -1,3 +1,4 @@
+import {dashboardLabels,readDashboardLanguage,type DashboardLanguage} from '../../lib/dashboard-language';
 import React, { useState, useEffect } from 'react';
 import { Letter } from '../../types/letter';
 import { BureauPaymentItem, BureauStats, NotificationPreferences, ReceivedLetterSummary } from '../../types/backend';
@@ -14,6 +15,7 @@ import {
 } from '../../lib/api';
 import { LetterDetailModal } from './LetterDetailModal';
 import { PaymentDetailModal } from './PaymentDetailModal';
+import { PasskeySettings } from './PasskeySettings';
 import { PenPalDesk, OpenWhenDesk, CalendarDesk, DraftDesk, SessionDesk } from './CorrespondenceDesk';
 import type { ComposerSeed } from '../../lib/correspondence';
 
@@ -59,6 +61,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
   onOpenAuth,
   onLogout,
 }) => {
+  const [dashboardLanguage,setDashboardLanguage]=useState<DashboardLanguage>(readDashboardLanguage);
   const [activeTab, setActiveTab] = useState<BureauTab>(initialTab);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -449,7 +452,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
                 }`}
               >
                 <span>{tab.icon}</span>
-                <span>{tab.label}</span>
+                <span lang={dashboardLanguage}>{dashboardLanguage==='en'?tab.label:dashboardLabels[dashboardLanguage][tab.id]||tab.label}</span>
               </button>
             ))}
           </div>
@@ -1084,7 +1087,7 @@ export const BureauDashboard: React.FC<BureauDashboardProps> = ({
             {/* ============================================================ */}
             {/* 5. SETTINGS TAB */}
             {/* ============================================================ */}
-            {activeTab === 'settings' && currentUser && <SessionDesk />}
+            {activeTab === 'settings' && currentUser && <><section className="rounded-md border border-[#eae4da] bg-white p-5"><label className="block font-serif text-xl text-teal-950">Dashboard navigation language<select className="block mt-2 border border-stone-300 bg-white text-sm p-2" value={dashboardLanguage} onChange={e=>{const lang=e.target.value as DashboardLanguage;setDashboardLanguage(lang);try{localStorage.setItem('oldletters-dashboard-language',lang)}catch{}}}><option value="en">English</option><option value="te">తెలుగు</option><option value="hi">हिन्दी</option></select></label><p className="mt-2 text-xs text-stone-600">Navigation labels only; letter contents and the other interface text are unchanged.</p></section><PasskeySettings/><SessionDesk /></>}
             {activeTab === 'settings' && (
               <div className="max-w-3xl space-y-10">
                 <div className="border-b border-[#eae4da] pb-4">

@@ -9,6 +9,7 @@ import { PostingCeremony } from './PostingCeremony';
 import { postLetter, submitUpiPayment, fetchPaymentConfig, normalizeApiError } from '../../lib/api';
 import { PaymentRecord } from '../../types/backend';
 import { RecordingStudio } from './RecordingStudio';
+import { generatePrivateKey, encryptClientEnvelope } from '../../lib/client-envelope';
 import { OPEN_WHEN_PROMPTS, type ComposerSeed, type OpenWhenPrompt, workingDraftKey, serializeDraft, SEAL_STYLES, STAMP_STYLES, type SealStyle, type StampStyle } from '../../lib/correspondence';
 
 interface ComposerFlowProps {
@@ -89,6 +90,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
   const [generatedDeliveryToken, setGeneratedDeliveryToken] = useState<string | undefined>(undefined);
+  const [privateKey,setPrivateKey]=useState('');
+  const [privateKeyConfirmed,setPrivateKeyConfirmed]=useState(false);
   const [mobileView, setMobileView] = useState<'desk' | 'paper'>('desk');
   const [saveIndicator, setSaveIndicator] = useState<'saved' | 'typing' | 'error'>('saved');
   const [showPhotoModal, setShowPhotoModal] = useState(false);
@@ -99,6 +102,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
 
   // Canonical Composer & Draft state definition preserving all workflow steps
   const [draft, setDraft] = useState<Letter & {
+    privateMode?: boolean;
     personalMessageType?: 'LETTER_ONLY' | 'VOICE' | 'VIDEO';
     paymentId?: string;
     upiReference?: string;
@@ -372,6 +376,8 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   }, [
     storageKey,
     isPosting,
+    draft.privateMode,
+    draft.oneTimeRead,
     draft.sealStyle,
     draft.stampStyle,
     draft.allowReply,
@@ -593,16 +599,22 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       return;
     }
 
+    if((draft.privateMode||draft.oneTimeRead)&&(draft.attachments.length||draft.paymentId||personalMessageEnclosure?.paymentId||draft.mediaStorageKey||personalMessageChoice!=='LETTER_ONLY')){setPostError('Private-key and one-time letters support text only. Use a standard letter to keep media enclosures.');return;}
+    if(draft.privateMode&&(!privateKey||!privateKeyConfirmed)){setPostError('Generate and securely save the private key before sending.');goToStep('dispatch');return;}
+    setIsSubmittingPost(true);
     try {
-      setIsSubmittingPost(true);
       setPostError(null);
 
       const senderName = currentUser?.fullName || draft.senderName || 'Your Name';
       const senderEmail = currentUser?.email || draft.senderEmail || 'correspondent@oldletters.in';
 
+      const message={greeting:draft.greeting || `Dear ${draft.recipientName.trim()},`,content:draft.content,signoff:draft.signoff,signature:draft.signature};
+      const privateEnvelope=draft.privateMode?await encryptClientEnvelope(message,privateKey,'letter'):undefined;
       const result = await postLetter({
         type: draft.type,
         allowReply: draft.allowReply === true,
+        privateEnvelope,
+        oneTimeRead: draft.oneTimeRead === true,
         openWhen: draft.type === 'OPEN WHEN' ? draft.openWhen : undefined,
         sealStyle: draft.sealStyle,
         stampStyle: draft.stampStyle,
@@ -611,10 +623,10 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
         senderEmail,
         recipientName: draft.recipientName.trim(),
         recipientEmail: draft.recipientEmail.trim().toLowerCase(),
-        greeting: draft.greeting || (draft.recipientName?.trim() ? `Dear ${draft.recipientName.trim()},` : 'Dear Recipient,'),
-        content: draft.content,
-        signoff: draft.signoff,
-        signature: draft.signature,
+        greeting: privateEnvelope?'Encrypted letter':message.greeting,
+        content: privateEnvelope?'Encrypted letter — unlock locally.':message.content,
+        signoff: privateEnvelope?'Encrypted':message.signoff,
+        signature: privateEnvelope?undefined:message.signature,
         verificationMethod: draft.verificationMethod,
         passphrase: draft.passphrase,
         scheduledDeliveryAt: draft.selectedTempoId === '48h' || draft.waitingHours === 48 ? undefined : draft.scheduledDeliveryAt,
@@ -633,6 +645,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       const finalized: Letter = {
         ...draft,
         ...result.letter,
+        ...(privateEnvelope?{greeting:'Encrypted letter',content:'Encrypted letter — unlock locally.',signoff:'Encrypted',signature:undefined,privateEnvelope}:{}),
         passphrase: undefined,
         deliveryToken: result.deliveryToken,
         id: result.letter.id,
@@ -1133,6 +1146,16 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                 exit="exit"
                 className="space-y-6"
               >
+                <div className="rounded-sm border border-[#eae4da] bg-white p-4 space-y-3">
+                  <h3 className="font-serif text-xl text-teal-950">Reading privacy</h3>
+                  <label className="flex gap-2 text-sm"><input type="radio" name="reading-privacy" checked={!draft.privateMode&&!draft.oneTimeRead} onChange={()=>{updateDraft({privateMode:false,oneTimeRead:false});setPrivateKeyConfirmed(false)}}/> Standard letter</label>
+                  <label className="flex gap-2 text-sm"><input type="radio" name="reading-privacy" checked={!!draft.privateMode} onChange={()=>updateDraft({privateMode:true,oneTimeRead:false})}/> Private-key encrypted letter</label>
+                  <label className="flex gap-2 text-sm"><input type="radio" name="reading-privacy" checked={!!draft.oneTimeRead} onChange={()=>updateDraft({privateMode:false,oneTimeRead:true})}/> One-time reading</label>
+                  {draft.oneTimeRead&&<p className="text-xs text-stone-600">The first successful recipient unseal consumes access. Reloading, leaving the page or a lost response may prevent reopening; copies and screenshots cannot be prevented. Sender retains their own archive. Text only.</p>}
+                  {draft.privateMode&&<div className="space-y-2"><p className="text-xs text-stone-600">The message body and signature are encrypted in this browser using a random key. Share the key with the recipient separately. Addresses and delivery information are not encrypted by this mode. Lost keys cannot be recovered. Working drafts still remain on this device.</p>
+                    {!privateKey?<button type="button" className="border border-teal-900 px-3 py-2 text-sm text-teal-900" onClick={()=>{setPrivateKey(generatePrivateKey());setPrivateKeyConfirmed(false)}}>Generate private key</button>:<><input aria-label="Private key" readOnly value={privateKey} className="w-full border p-2 font-mono text-xs"/><button type="button" className="border px-3 py-2 text-sm" onClick={()=>navigator.clipboard.writeText(privateKey).catch(()=>{})}>Copy key</button><label className="flex gap-2 text-xs"><input type="checkbox" checked={privateKeyConfirmed} onChange={e=>setPrivateKeyConfirmed(e.target.checked)}/> I saved this key securely and understand it cannot be recovered.</label></>}
+                  </div>}
+                </div>
                 <div className="space-y-4">
                   <div>
                     <label className="block text-[11px] font-mono text-stone-500 uppercase tracking-wider mb-1.5">

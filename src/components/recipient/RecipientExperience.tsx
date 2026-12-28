@@ -4,6 +4,7 @@ import { TEMPLATES } from '../../data/mockData';
 import { EnvelopeObject } from '../common/EnvelopeObject';
 import { PaperSheet } from '../common/PaperSheet';
 import { ThreeLetterReveal } from './ThreeLetterReveal';
+import { decryptClientEnvelope, validatePrivateBody } from '../../lib/client-envelope';
 import { printLetter } from '../../lib/print-letter';
 import { getDeliveryMeta, requestOtp, verifyRecipientAccess } from '../../lib/api';
 import { Clock, Lock, ShieldCheck, Mail, KeyRound } from 'lucide-react';
@@ -48,6 +49,10 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
   onExit,
   onReply,
 }) => {
+  const [unlockKey,setUnlockKey]=useState('');
+  const [unlockedBody,setUnlockedBody]=useState<Letter|null>(null);
+  const [unlockError,setUnlockError]=useState('');
+  const [oneTimeConfirmed,setOneTimeConfirmed]=useState(false);
   const [activeLetter, setActiveLetter] = useState<Letter | null>(initialLetter || null);
   const [localMetadata, setLocalMetadata] = useState<RecipientMetadata | null>(metadata || null);
 
@@ -65,7 +70,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
   }, [metadata]);
 
   const effectiveMeta = localMetadata || metadata;
-  const currentLetter = activeLetter || initialLetter;
+  const currentLetter = unlockedBody || activeLetter || initialLetter;
 
   // Authoritative arrival state derived directly from server API response:
   const isArrived = Boolean(
@@ -284,7 +289,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
 
   const handleOpenEnvelope = () => {
     // If still in transit, opening is strictly forbidden
-    if (isSealedInTransit) {
+    if (isSealedInTransit || (effectiveMeta?.oneTimeRead&&!oneTimeConfirmed)) {
       return;
     }
 
@@ -326,6 +331,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(effectiveMeta?.oneTimeRead&&!oneTimeConfirmed){setVerificationError('Confirm the one-time reading notice first.');return;}
     setVerificationError(null);
     setIsVerifying(true);
 
@@ -370,6 +376,12 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
     }
   };
 
+  async function unlockPrivateLetter(){
+    if(!activeLetter?.privateEnvelope)return;
+    try{const value=validatePrivateBody(await decryptClientEnvelope(activeLetter.privateEnvelope,unlockKey,'letter'));const readable={...activeLetter,...value,privateEnvelope:undefined};setUnlockedBody(readable);setActiveLetter(readable);setUnlockKey('');setUnlockError('');}
+    catch(e){setUnlockError(e instanceof Error?e.message:'Could not unlock the letter.');}
+  }
+  if(stage==='reading'&&activeLetter?.privateEnvelope&&!unlockedBody)return <section className="mx-auto w-full max-w-lg p-8 sm:py-20 space-y-4"><h1 className="font-serif text-3xl text-teal-950">Unlock your private letter</h1><p className="text-sm text-stone-600">Enter the key shared separately by the sender. This key stays in your browser; Old Letters cannot recover it.</p><input type="password" aria-label="Private letter key" autoComplete="off" value={unlockKey} onChange={e=>setUnlockKey(e.target.value.trim())} className="w-full border p-3 bg-white"/><button type="button" onClick={()=>void unlockPrivateLetter()} className="bg-teal-900 text-white px-5 py-3">Unlock letter</button>{unlockError&&<p role="alert" className="text-red-800 text-sm">{unlockError}</p>}<button className="block text-sm underline" onClick={onExit}>Close</button></section>;
   if (isLoading || (!effectiveMeta && !activeLetter)) {
     return (
       <div className="min-h-screen bg-[#faf9f7] text-teal-900 flex flex-col justify-between p-4 sm:p-8 select-none">
@@ -595,6 +607,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                 </p>
               </div>
 
+              {effectiveMeta?.oneTimeRead&&<label className="max-w-md flex items-start gap-2 border p-4 text-sm text-left bg-white"><input type="checkbox" checked={oneTimeConfirmed} onChange={e=>setOneTimeConfirmed(e.target.checked)}/><span>This letter can be opened only once. Do not reload or leave while reading. I am ready to open it.</span></label>}
               {/* Verification prompt (OTP or Passphrase) */}
               {showVerificationPrompt ? (
                 <form
@@ -686,7 +699,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                   <div className="pt-2 flex items-center gap-2">
                     <button
                       type="submit"
-                      disabled={isVerifying || (verificationMethod === 'otp' && !enteredOtp)}
+                      disabled={isVerifying || (effectiveMeta?.oneTimeRead&&!oneTimeConfirmed) || (verificationMethod === 'otp' && !enteredOtp)}
                       className="flex-1 py-3 bg-teal-900 hover:bg-teal-800 disabled:bg-stone-300 text-white font-sans text-xs tracking-wider uppercase rounded-xs transition-colors cursor-pointer shadow-xs"
                     >
                       {isVerifying ? 'Verifying...' : 'Break Wax Seal →'}
@@ -730,7 +743,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                 <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={isVerifying}
+                    disabled={isVerifying || (effectiveMeta?.oneTimeRead&&!oneTimeConfirmed)}
                     onClick={handleOpenEnvelope}
                     className="px-8 py-3.5 bg-teal-900 hover:bg-teal-800 text-white font-sans font-medium text-xs tracking-[0.2em] uppercase rounded-xs transition-colors cursor-pointer shadow-[inset_0_1px_0_2px_rgba(255,255,255,0.10),inset_0_-1px_0_2px_rgba(0,0,0,0.12)] active:scale-[0.96]"
                   >
@@ -887,7 +900,7 @@ export const RecipientExperience: React.FC<RecipientExperienceProps> = ({
                   MEET THEM →
                 </button>
 
-                <button type="button" onClick={()=>printLetter(activeLetter)} className="px-6 py-4 border border-stone-300 text-teal-950 text-xs">Print / Save PDF</button>
+                {!activeLetter.oneTimeRead&&<button type="button" onClick={()=>printLetter(activeLetter)} className="px-6 py-4 border border-stone-300 text-teal-950 text-xs">Print / Save PDF</button>}
                 {onReply && activeLetter.allowReply && (
                   <button
                     type="button"

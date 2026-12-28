@@ -157,9 +157,7 @@ export const CookiePreferencesModal: React.FC<CookiePreferencesModalProps> = ({
               </div>
 
               <p className="text-xs font-sans text-stone-600 font-light leading-relaxed">
-                Allows aggregate performance evaluation of postal tools and stationery rendering.
-                <em> Note: OLD-LETTERS does not currently run third-party analytics or tracker scripts;
-                enabling this only records your preference should privacy-conscious metrics be introduced.</em>
+                Allows first-party daily counts of public page visits. No account identifiers, tracking cookies, letter contents, or third-party analytics are used for these counts.
               </p>
             </div>
 

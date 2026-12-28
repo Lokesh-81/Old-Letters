@@ -1,3 +1,4 @@
+import {getStoredConsent} from './lib/cookieConsent';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -155,6 +156,9 @@ export default function App() {
         setAuthInitialMode('login');
         setShowAuthModal(true);
         window.history.replaceState({}, document.title, window.location.pathname);
+      } else if (authParam === 'mfa_required') {
+        setAuthInitialMode('login');setShowAuthModal(true);
+        window.history.replaceState({},document.title,window.location.pathname);
       } else if (authParam === 'google_success') {
         setAuthNotice('Signed in with Google successfully.');
         window.history.replaceState({}, document.title, window.location.pathname);
@@ -281,6 +285,15 @@ export default function App() {
   }, []);
 
   // Synchronize document metadata, canonical URLs, robots, and JSON-LD
+  useEffect(()=>{
+    if(!['landing','how-it-works','privacy','terms','cookies'].includes(currentView))return;
+    let recorded=false;
+    const count=()=>{if(recorded||!getStoredConsent()?.analytics)return;recorded=true;
+      void fetch('/api/analytics/public-view',{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:currentView})}).catch(()=>{});
+    };
+    count();window.addEventListener('oldletters_cookie_consent_updated',count);
+    return()=>window.removeEventListener('oldletters_cookie_consent_updated',count);
+  },[currentView]);
   useEffect(() => {
     applySEO(currentView);
   }, [currentView]);

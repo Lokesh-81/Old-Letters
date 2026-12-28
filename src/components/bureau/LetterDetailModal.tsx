@@ -1,4 +1,5 @@
-import React from 'react';
+import React,{useEffect,useState} from 'react';
+import {decryptClientEnvelope,validatePrivateBody} from '../../lib/client-envelope';
 import { Letter } from '../../types/letter';
 import { TEMPLATES } from '../../data/mockData';
 import { printLetter } from '../../lib/print-letter';
@@ -12,11 +13,15 @@ interface LetterDetailModalProps {
 
 export const LetterDetailModal: React.FC<LetterDetailModalProps> = ({
   isOpen,
-  letter,
+  letter: originalLetter,
   onClose,
   onOpenRecipientMode,
 }) => {
+  const [key,setKey]=useState('');const [decrypted,setDecrypted]=useState<Letter|null>(null);const [error,setError]=useState('');
+  useEffect(()=>{setKey('');setDecrypted(null);setError('')},[originalLetter?.id,isOpen]);
+  const letter=decrypted?.id===originalLetter?.id?decrypted:originalLetter;
   if (!isOpen || !letter) return null;
+  if(letter.privateEnvelope)return <div className="fixed inset-0 z-50 bg-stone-900/60 grid place-items-center p-4"><section className="bg-[#faf9f7] max-w-md w-full p-6 rounded-md space-y-4"><h2 className="font-serif text-2xl text-teal-950">Encrypted archive letter</h2><p className="text-sm">Use the private key saved when you sent this letter.</p><input type="password" autoComplete="off" aria-label="Archive private key" value={key} onChange={e=>setKey(e.target.value.trim())} className="w-full border p-3"/><button className="bg-teal-900 text-white px-4 py-2" onClick={async()=>{try{const body=validatePrivateBody(await decryptClientEnvelope(letter.privateEnvelope!,key,'letter'));setDecrypted({...letter,...body,privateEnvelope:undefined});setKey('');setError('')}catch(e){setError(e instanceof Error?e.message:'Unlock failed')}}}>Unlock archive copy</button><button onClick={onClose} className="ml-3 underline">Close</button>{error&&<p role="alert" className="text-red-800 text-sm">{error}</p>}</section></div>;
 
   const template = TEMPLATES.find((t) => t.id === letter.templateId) || TEMPLATES[0];
 

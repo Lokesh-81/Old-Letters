@@ -95,7 +95,7 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
 
                 <p className="font-sans text-xs sm:text-sm text-stone-700 font-light leading-relaxed max-w-3xl">
                   OLD-LETTERS uses essential cookies to keep your correspondence account and sessions secure.
-                  Optional cookies are only used when you choose to allow them.{' '}
+                  Optional analytics count public page visits only when you allow them; they do not track private correspondence.{' '}
                   <button
                     type="button"
                     onClick={onViewPolicy}

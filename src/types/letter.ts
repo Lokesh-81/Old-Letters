@@ -1,3 +1,4 @@
+import type { ClientEnvelope } from '../lib/client-envelope';
 import type { OpenWhenPrompt, SealStyle, StampStyle } from '../lib/correspondence';
 export type LetterCategory =
   | 'ROMANTIC'
@@ -184,6 +185,9 @@ export interface RecipientMetadata {
   sealStyle?: SealStyle;
   stampStyle?: StampStyle;
   openWhen?: OpenWhenPrompt;
+  privateEnvelope?: boolean;
+  oneTimeRead?: boolean;
+  oneTimeConsumed?: boolean;
   postalTempoLabel?: string;
   errorNotice?: string;
 }
@@ -226,4 +230,6 @@ export interface Letter {
   openWhen?: OpenWhenPrompt;
   sealStyle?: SealStyle;
   stampStyle?: StampStyle;
+  privateEnvelope?: ClientEnvelope;
+  oneTimeRead?: boolean;
 }

@@ -19,6 +19,8 @@ export const LegalConsentSchema = z.object({
 
 export type LegalConsentInput = z.infer<typeof LegalConsentSchema>;
 
+export const ClientEnvelopeSchema = z.object({v:z.literal(1),iv:z.string().regex(/^[A-Za-z0-9_-]{16}$/),data:z.string().min(24).max(800100).regex(/^[A-Za-z0-9_-]+$/)}).strict();
+
 // Letter creation Zod schema
 export const CreateLetterSchema = z.object({
   type: z.string().min(1) as z.ZodType<LetterType>,
@@ -48,6 +50,8 @@ export const CreateLetterSchema = z.object({
   mediaStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'DELETED']).optional(),
   personalMessage: z.any().optional(),
   allowReply: z.boolean().optional(),
+  privateEnvelope: ClientEnvelopeSchema.optional(),
+  oneTimeRead: z.boolean().optional(),
   openWhen: z.enum(OPEN_WHEN_PROMPTS).optional(),
   sealStyle: z.enum(SEAL_STYLES).optional(),
   stampStyle: z.enum(STAMP_STYLES).optional(),

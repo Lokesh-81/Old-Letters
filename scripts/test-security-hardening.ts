@@ -25,7 +25,7 @@ delete process.env.SMTP_PASS;
 let count=0;
 function check(name:string,fn:()=>any){fn();count++;console.log('PASS',name);}
 const clone=(x:any)=>structuredClone(x);
-function eq(a:any,b:any):boolean {if(a instanceof Date||b instanceof Date)return +new Date(a)===+new Date(b);if(a instanceof ObjectId||b instanceof ObjectId)return String(a)===String(b);return a===b;}
+function eq(a:any,b:any):boolean {if(a instanceof Date||b instanceof Date)return +new Date(a)===+new Date(b);if(a instanceof ObjectId||b instanceof ObjectId)return String(a)===String(b);return Array.isArray(a)&&!Array.isArray(b)?a.some(x=>eq(x,b)):a===b;}
 function match(doc:any,q:any):boolean {
   for(const [k,v] of Object.entries(q as Record<string,any>)){
     if(k==='$or'){if(!v.some((x:any)=>match(doc,x)))return false;continue}
@@ -51,13 +51,14 @@ class MemoryCollection {
   async findOne(q:any,opts?:any){let d=this.docs.filter(x=>match(x,q));if(opts?.sort?.createdAt===-1)d.sort((a,b)=>+b.createdAt-+a.createdAt);return d.length?{...d[0]}:null}
   find(q:any){const rows=()=>this.docs.filter(x=>match(x,q)).map(x=>({...x}));return {toArray:async()=>rows(),limit:(n:number)=>({toArray:async()=>rows().slice(0,n)}),sort:()=>({toArray:async()=>rows()})}}
   async countDocuments(q:any){return this.docs.filter(x=>match(x,q)).length}
-  async insertOne(doc:any){const id=doc._id||new ObjectId();this.docs.push({...doc,_id:id});return {insertedId:id}}
+  async insertOne(doc:any){const id=doc._id||new ObjectId();if(this.docs.some(d=>eq(d._id,id)))throw Object.assign(Error('duplicate'),{code:11000});this.docs.push({...doc,_id:id});return {insertedId:id}}
   async updateOne(q:any,u:any,o?:any){
     let d=this.docs.find(x=>match(x,q));if(!d&&o?.upsert){d={...q,_id:q._id||new ObjectId(),...u.$setOnInsert};this.docs.push(d)}
     if(!d)return {modifiedCount:0};
     Object.assign(d,u.$set||{});
     for(const [k,v] of Object.entries(u.$inc||{}))d[k]=(d[k]||0)+Number(v);
     for(const k of Object.keys(u.$unset||{}))delete d[k];
+    for(const [k,v] of Object.entries(u.$pull||{}))if(Array.isArray(d[k]))d[k]=d[k].filter((x:any)=>!eq(x,v));
     return {modifiedCount:1};
   }
   async updateMany(q:any,u:any){let n=0;for(const d of this.docs.filter(x=>match(x,q))){await this.updateOne({_id:d._id},u);n++}return{modifiedCount:n}}
@@ -275,6 +276,116 @@ try{
    assert(isOpenWhenPrompt('you miss me'));assert(!isOpenWhenPrompt('<script>'));
    assert.equal(buildPenPalGroups([{id:'1',recipientEmail:'fixture@example.com',recipientName:'Fixture',type:'LOVE',status:'DELIVERED'} as any],[]).length,0);
  });
+ // Passkey settings require a fresh provider-verified session, and no forged response can create a credential.
+ const options=await req('/api/auth/passkeys/register/options',{}, {Cookie:cookie});
+ assert.equal(options.status,200,JSON.stringify(options.data));assert(options.data.options.challenge);
+ const badRegistration=await req('/api/auth/passkeys/register/verify',{challengeId:options.data.challengeId,response:{}},{Cookie:cookie});
+ assert.equal(badRegistration.status,400);
+ assert.equal((await req('/api/auth/passkeys/register/verify',{challengeId:options.data.challengeId,response:{}},{Cookie:cookie})).status,403);
+ assert.equal((await req('/api/auth/passkeys/register/options',{}, {Cookie:other.cookie!})).status,403);
+ assert.equal((await req('/api/auth/passkeys',undefined,{Cookie:cookie})).data.passkeys.length,0);
+ check('passkey challenge is account bound, single-use and rejects invalid registration',()=>{});
+ // Exercise the real WebAuthn verifier with a synthetic P-256 authenticator.
+ const {encodeCBOR}=await import('@levischuck/tiny-cbor');
+ const authKey=crypto.generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const jwk=authKey.publicKey.export({format:'jwk'});
+ const cred=crypto.randomBytes(32),credId=cred.toString('base64url');
+ const rpHash=crypto.createHash('sha256').update('localhost').digest();
+ const cborKey=encodeCBOR(new Map<any,any>([[1,2],[3,-7],[-1,1],[-2,Buffer.from(jwk.x!,'base64url')],[-3,Buffer.from(jwk.y!,'base64url')]]));
+ const reg=await req('/api/auth/passkeys/register/options',{}, {Cookie:cookie});
+ assert.equal(reg.status,200);
+ const clientData=(type:string,challenge:string)=>Buffer.from(JSON.stringify({type,challenge,origin:'http://localhost:3000',crossOrigin:false}));
+ const regData=clientData('webauthn.create',reg.data.options.challenge);
+ const regAuth=Buffer.concat([rpHash,Buffer.from([0x45,0,0,0,0]),Buffer.alloc(16),Buffer.from([0,cred.length]),cred,Buffer.from(cborKey)]);
+ const attestation=encodeCBOR(new Map<any,any>([['fmt','none'],['attStmt',new Map()],['authData',regAuth]]));
+ const enrolled=await req('/api/auth/passkeys/register/verify',{challengeId:reg.data.challengeId,response:{id:credId,rawId:credId,type:'public-key',clientExtensionResults:{},response:{clientDataJSON:regData.toString('base64url'),attestationObject:Buffer.from(attestation).toString('base64url'),transports:['internal']}}},{Cookie:cookie});
+ assert.equal(enrolled.status,200,JSON.stringify(enrolled.data));
+ assert.equal((await req('/api/auth/passkeys',undefined,{Cookie:cookie})).data.passkeys.length,1);
+ let authCounter=0;
+ const assertion=(challenge:string)=>{const data=clientData('webauthn.get',challenge),countBuffer=Buffer.alloc(4);countBuffer.writeUInt32BE(++authCounter);const authData=Buffer.concat([rpHash,Buffer.from([0x05]),countBuffer]);const signature=crypto.sign('sha256',Buffer.concat([authData,crypto.createHash('sha256').update(data).digest()]),authKey.privateKey);
+ return {id:credId,rawId:credId,type:'public-key',clientExtensionResults:{},response:{clientDataJSON:data.toString('base64url'),authenticatorData:authData.toString('base64url'),signature:signature.toString('base64url'),userHandle:Buffer.from(signup.data.user.id).toString('base64url')}}};
+ const signInOpts=await req('/api/auth/passkeys/login/options',{});
+ assert.equal(signInOpts.status,200);
+ const pkCookie=signInOpts.headers.getSetCookie().find(x=>x.startsWith('oldletters_passkey_login='))!.split(';')[0];
+ const pkBody={challengeId:signInOpts.data.challengeId,response:assertion(signInOpts.data.options.challenge)};
+ const passkeyLogin=await req('/api/auth/passkeys/login/verify',pkBody,{Cookie:pkCookie});
+ assert.equal(passkeyLogin.status,200,JSON.stringify(passkeyLogin.data));assert(passkeyLogin.cookie);
+ assert.equal((await req('/api/auth/passkeys/login/verify',pkBody,{Cookie:pkCookie})).status,401);
+ const enableOptions=await req('/api/auth/mfa/settings/options',{mode:'enable'},{Cookie:cookie});
+ assert.equal(enableOptions.status,200,JSON.stringify(enableOptions.data));
+ const enabledMfa=await req('/api/auth/mfa/settings/verify',{challengeId:enableOptions.data.challengeId,response:assertion(enableOptions.data.options.challenge)},{Cookie:cookie});
+ assert.equal(enabledMfa.status,200,JSON.stringify(enabledMfa.data));assert.equal(enabledMfa.data.recoveryCodes.length,10);
+ assert.equal((await req('/api/auth/me',undefined,{Cookie:passkeyLogin.cookie!})).data.authenticated,false);
+ const newFirst=await req('/api/auth/login',{email,password:'not-a-real-password-123'});
+ const pendingPk=newFirst.headers.getSetCookie().find(x=>x.startsWith('oldletters_mfa_pending='))!.split(';')[0];
+ const mfaOpts=await req('/api/auth/mfa/options',{}, {Cookie:pendingPk});
+ assert.equal(mfaOpts.status,200,JSON.stringify(mfaOpts.data));
+ const mfaLogin=await req('/api/auth/mfa/verify',{challengeId:mfaOpts.data.challengeId,response:assertion(mfaOpts.data.options.challenge)},{Cookie:pendingPk});
+ assert.equal(mfaLogin.status,200,JSON.stringify(mfaLogin.data));assert(mfaLogin.cookie);
+ const disableOptions=await req('/api/auth/mfa/settings/options',{mode:'disable'},{Cookie:cookie});
+ assert.equal(disableOptions.status,200,JSON.stringify(disableOptions.data));
+ const disabled=await req('/api/auth/mfa/settings/verify',{challengeId:disableOptions.data.challengeId,response:assertion(disableOptions.data.options.challenge)},{Cookie:cookie});
+ assert.equal(disabled.status,200,JSON.stringify(disabled.data));
+ check('real cryptographic WebAuthn registration, passkey sign-in, replay rejection and MFA enable/verify/disable',()=>{});
+ const {generatePrivateKey,encryptClientEnvelope,decryptClientEnvelope}=await import('../src/lib/client-envelope');
+ const key=generatePrivateKey(),snapshot=await encryptClientEnvelope([{content:'Encrypted draft only'}],key,'draft-vault:'+signup.data.user.id);
+ assert(!JSON.stringify(snapshot).includes('Encrypted draft only'));
+ assert.deepEqual(await decryptClientEnvelope(snapshot,key,'draft-vault:'+signup.data.user.id),[{content:'Encrypted draft only'}]);
+ await assert.rejects(decryptClientEnvelope(snapshot,generatePrivateKey(),'draft-vault:'+signup.data.user.id));
+ await assert.rejects(decryptClientEnvelope(snapshot,key,'wrong-context'));
+ check('browser envelope round trip, wrong key and cross-context rejection',()=>{});
+ const privateMessage={greeting:'Dear private friend',content:'Unique secret fixture text',signoff:'Always'};
+ const privateCipher=await encryptClientEnvelope(privateMessage,key,'letter');
+ const privatePosted=await req('/api/letters',{type:'LOVE',templateId:'ivory',senderName:'Regression User',senderEmail:email,recipientName:'Other',recipientEmail:'other@example.com',greeting:'Encrypted letter',content:'Encrypted letter — unlock locally.',signoff:'Encrypted',privateEnvelope:privateCipher,waitingHours:48},{Cookie:cookie});
+ assert.equal(privatePosted.status,201,JSON.stringify(privatePosted.data));
+ const privateId=privatePosted.data.letter.id;
+ const privateRow=await db.collection('letters').findOne({_id:new ObjectId(privateId)});
+ assert.deepEqual(privateRow.privateEnvelope,privateCipher);assert(!JSON.stringify(privateRow).includes(privateMessage.content));assert(!JSON.stringify(privatePosted.data).includes(key));
+ assert.equal((await req('/api/letters/'+privateId,undefined,{Cookie:other.cookie!})).status,403);
+ const ownerPrivate=await req('/api/letters/'+privateId,undefined,{Cookie:cookie});
+ assert.deepEqual(ownerPrivate.data.letter.privateEnvelope,privateCipher);
+ assert.deepEqual(await decryptClientEnvelope(ownerPrivate.data.letter.privateEnvelope,key,'letter'),privateMessage);
+ check('private letter API persists ciphertext, not key or plaintext, and isolates the archive',()=>{});
+ const saved=await req('/api/user/draft-vault',{version:0,envelope:snapshot},{Cookie:cookie},'PUT');
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ assert.equal((await req('/api/user/draft-vault',undefined,{Cookie:other.cookie!})).data.version,0);
+ assert.deepEqual((await req('/api/user/draft-vault',undefined,{Cookie:cookie})).data.envelope,snapshot);
+ assert.equal((await req('/api/user/draft-vault',{version:0,envelope:snapshot},{Cookie:cookie},'PUT')).status,409);
+ const writes=await Promise.all([req('/api/user/draft-vault',{version:1,envelope:snapshot},{Cookie:cookie},'PUT'),req('/api/user/draft-vault',{version:1,envelope:snapshot},{Cookie:cookie},'PUT')]);
+ assert.deepEqual(writes.map(x=>x.status).sort(),[200,409]);
+ check('draft vault is private and concurrent stale writes cannot overwrite snapshots',()=>{});
+ const onceId=new ObjectId(),onceToken=crypto.randomBytes(32).toString('hex'),onceHash=crypto.createHash('sha256').update(onceToken).digest('hex');
+ await db.collection('letters').insertOne({_id:onceId,senderId:new ObjectId(signup.data.user.id),recipientEmail:email,recipientName:'Recipient',senderName:'Sender',trackingCode:'ONCE-TEST',status:'DELIVERED',deliveryDate:new Date(now-1000),createdAt:new Date(now-2*86400000),recipientVerificationMethod:'open',oneTimeRead:true,...protectLetterFields(onceId.toString(),{salutation:'Dear friend,',body:'Read once fixture.',signoff:'Yours',attachments:[]})});
+ await db.collection('letterRecipients').insertOne({letterId:onceId,email,displayName:'Recipient',verificationMethod:'open'});
+ await db.collection('deliveryTokens').insertOne({letterId:onceId,rawToken:protectDeliveryToken(onceToken,onceId.toString()),tokenHash:onceHash,expiresAt:new Date(now+86400000)});
+ assert.equal((await req('/api/delivery/token/'+onceToken)).data.letter,undefined);
+ const openAttempts=await Promise.all([req('/api/delivery/verify',{token:onceToken,verificationMethod:'open'}),req('/api/delivery/verify',{token:onceToken,verificationMethod:'open'})]);
+ assert.deepEqual(openAttempts.map(x=>x.status).sort(),[200,410]);
+ assert.equal(openAttempts.find(x=>x.status===200)?.data.letter.content,'Read once fixture.');
+ assert.equal((await req('/api/delivery/token/'+onceToken)).status,410);
+ assert.equal(readLetterFields(await db.collection('letters').findOne({_id:onceId})).body,'Read once fixture.');
+ check('one-time access is atomic, cannot be read through GET, and preserves sender archive',()=>{});
+ assert.equal((await req('/api/analytics/public-view',{page:'recipient'})).status,400);
+ assert.equal((await req('/api/analytics/public-view',{page:'landing',email})).status,400);
+ assert.equal((await req('/api/analytics/public-view',{page:'landing'})).status,200);
+ assert.equal((await req('/api/admin/public-analytics',undefined,{Cookie:cookie})).status,403);
+ check('analytics only accepts allowlisted public pages, rejects identifiers and protects reports',()=>{});
+ const {generateRecoveryCodes}=await import('../src/lib/passkey-auth');
+ const recovery=generateRecoveryCodes(signup.data.user.id);
+ await db.collection('userSessions').updateMany({userId:signup.data.user.id},{$set:{mfaVerified:false}});
+ await db.collection('users').updateOne({_id:new ObjectId(signup.data.user.id)},{$set:{mfaEnabled:true,mfaRecoveryHashes:recovery.digests}});
+ assert.equal((await req('/api/auth/me',undefined,{Cookie:cookie})).data.authenticated,false);
+ const first=await req('/api/auth/login',{email,password:'not-a-real-password-123'});
+ assert.equal(first.status,200);assert.equal(first.data.mfaRequired,true);assert(!first.data.user);assert(!first.cookie||first.cookie==='oldletters_session=');
+ const pending=first.headers.getSetCookie().find(x=>x.startsWith('oldletters_mfa_pending='))!.split(';')[0];
+ const recovered=await req('/api/auth/mfa/recover',{code:recovery.codes[0]},{Cookie:pending});
+ assert.equal(recovered.status,200,JSON.stringify(recovered.data));assert(recovered.cookie);
+ assert.equal((await req('/api/auth/me',undefined,{Cookie:recovered.cookie!})).data.authenticated,true);
+ const firstAgain=await req('/api/auth/login',{email,password:'not-a-real-password-123'});
+ const pendingAgain=firstAgain.headers.getSetCookie().find(x=>x.startsWith('oldletters_mfa_pending='))!.split(';')[0];
+ assert.equal((await req('/api/auth/mfa/recover',{code:recovery.codes[0]},{Cookie:pendingAgain})).status,401);
+ check('MFA blocks older sessions and first-factor-only login; recovery codes cannot be replayed',()=>{});
+ await db.collection('users').updateOne({_id:new ObjectId(signup.data.user.id)},{$set:{mfaEnabled:false}});
  assert.equal((await req('/api/auth/logout',{}, {Cookie:cookie})).status,200);
  assert.equal((await req('/api/auth/me',undefined,{Cookie:cookie})).data.authenticated,false);
  check('logout revokes server-side session, not only browser cookie',()=>{});

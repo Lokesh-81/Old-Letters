@@ -28,6 +28,7 @@ const GoogleIcon = (props: React.SVGProps<SVGSVGElement>) => (
 export interface Auth7Props {
   onSuccess?: (user: { id: string; email: string; fullName: string; role?: string; avatarUrl?: string }) => void;
   onCancel?: () => void;
+  onMfaRequired?: () => void;
   initialMode?: 'login' | 'signup';
   initialError?: string | null;
   promptTitle?: string;
@@ -38,6 +39,7 @@ export interface Auth7Props {
 export default function Auth7({
   onSuccess,
   onCancel,
+  onMfaRequired,
   initialMode = 'login',
   initialError,
   promptTitle,
@@ -104,6 +106,7 @@ export default function Auth7({
           email: cleanEmail,
           password: password.trim(),
         });
+        if (result.mfaRequired) { onMfaRequired?.(); return; }
         if (onSuccess && result.user) {
           onSuccess(result.user);
         }

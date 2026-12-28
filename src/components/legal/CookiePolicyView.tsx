@@ -140,9 +140,7 @@ export const CookiePolicyView: React.FC<LegalPageProps> = ({ onBack, onOpenPrefe
             </p>
             <ul className="list-disc pl-5 space-y-1.5 font-light text-xs sm:text-sm">
               <li>
-                <strong>Analytics Cookies:</strong> Intended to measure system performance and stationery usage.
-                <em> Note: OLD-LETTERS does not currently run third-party tracking scripts. If you enable analytics,
-                your preference is recorded, but no external trackers are loaded.</em>
+                <strong>Analytics Cookies:</strong> With explicit permission, the bureau records aggregate daily counts of public page visits without tracking cookies, account IDs, private URLs or correspondence. Security rate limits may process request information separately. No third-party analytics scripts are loaded.
               </li>
               <li>
                 <strong>Marketing Cookies:</strong> Intended for advertising. OLD-LETTERS does not engage in advertising,
