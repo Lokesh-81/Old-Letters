@@ -1,4 +1,5 @@
 import {getStoredConsent} from './lib/cookieConsent';
+import {setDraftSyncAccount} from './lib/draft-sync-session';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -50,6 +51,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
 
   const setAndPersistUser = (user: any | null) => {
+    setDraftSyncAccount(user?.id?String(user.id):null);
     setCurrentUser(user);
     try {
       if (user) {

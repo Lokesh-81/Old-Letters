@@ -1,3 +1,4 @@
+import {preparePrivatePhotos,validPhotoDataUrl} from '../../lib/private-photos';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion, type Variants } from 'framer-motion';
 import { Letter, LetterAttachment, LetterType, LetterCategory } from '../../types/letter';
@@ -471,10 +472,11 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if(draft.attachments.length>=3||file.size>5*1024*1024||!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)){setPostError('Choose up to three JPEG, PNG, WebP or GIF photographs, each no larger than 5 MB.');return;}
       const reader = new FileReader();
       reader.onload = (ev) => {
         const url = ev.target?.result as string;
-        if (url) {
+        if (validPhotoDataUrl(url,8*1024*1024)) {
           const newAtt: LetterAttachment = {
             id: `photo-${Date.now()}`,
             type: 'photo',
@@ -599,7 +601,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       return;
     }
 
-    if((draft.privateMode||draft.oneTimeRead)&&(draft.attachments.length||draft.paymentId||personalMessageEnclosure?.paymentId||draft.mediaStorageKey||personalMessageChoice!=='LETTER_ONLY')){setPostError('Private-key and one-time letters support text only. Use a standard letter to keep media enclosures.');return;}
+    if(((draft.privateMode||draft.oneTimeRead)&&(draft.paymentId||personalMessageEnclosure?.paymentId||draft.mediaStorageKey||personalMessageChoice!=='LETTER_ONLY'))||(draft.oneTimeRead&&draft.attachments.length)){setPostError('One-time letters are text only. Private-key letters support photographs, but not paid voice/video enclosures.');return;}
     if(draft.privateMode&&(!privateKey||!privateKeyConfirmed)){setPostError('Generate and securely save the private key before sending.');goToStep('dispatch');return;}
     setIsSubmittingPost(true);
     try {
@@ -608,12 +610,14 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       const senderName = currentUser?.fullName || draft.senderName || 'Your Name';
       const senderEmail = currentUser?.email || draft.senderEmail || 'correspondent@oldletters.in';
 
-      const message={greeting:draft.greeting || `Dear ${draft.recipientName.trim()},`,content:draft.content,signoff:draft.signoff,signature:draft.signature};
+      const photos=draft.privateMode&&draft.attachments.length?await preparePrivatePhotos(draft.attachments):undefined;
+      const message={greeting:draft.greeting || `Dear ${draft.recipientName.trim()},`,content:draft.content,signoff:draft.signoff,signature:draft.signature,...(photos?{attachments:photos}:{})};
       const privateEnvelope=draft.privateMode?await encryptClientEnvelope(message,privateKey,'letter'):undefined;
       const result = await postLetter({
         type: draft.type,
         allowReply: draft.allowReply === true,
         privateEnvelope,
+        attachments:privateEnvelope?undefined:draft.attachments.length?await preparePrivatePhotos(draft.attachments):undefined,
         oneTimeRead: draft.oneTimeRead === true,
         openWhen: draft.type === 'OPEN WHEN' ? draft.openWhen : undefined,
         sealStyle: draft.sealStyle,
@@ -645,7 +649,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
       const finalized: Letter = {
         ...draft,
         ...result.letter,
-        ...(privateEnvelope?{greeting:'Encrypted letter',content:'Encrypted letter — unlock locally.',signoff:'Encrypted',signature:undefined,privateEnvelope}:{}),
+        ...(privateEnvelope?{greeting:'Encrypted letter',content:'Encrypted letter — unlock locally.',signoff:'Encrypted',signature:undefined,attachments:[],privateEnvelope}:{}),
         passphrase: undefined,
         deliveryToken: result.deliveryToken,
         id: result.letter.id,
@@ -1152,7 +1156,7 @@ export const ComposerFlow: React.FC<ComposerFlowProps> = ({
                   <label className="flex gap-2 text-sm"><input type="radio" name="reading-privacy" checked={!!draft.privateMode} onChange={()=>updateDraft({privateMode:true,oneTimeRead:false})}/> Private-key encrypted letter</label>
                   <label className="flex gap-2 text-sm"><input type="radio" name="reading-privacy" checked={!!draft.oneTimeRead} onChange={()=>updateDraft({privateMode:false,oneTimeRead:true})}/> One-time reading</label>
                   {draft.oneTimeRead&&<p className="text-xs text-stone-600">The first successful recipient unseal consumes access. Reloading, leaving the page or a lost response may prevent reopening; copies and screenshots cannot be prevented. Sender retains their own archive. Text only.</p>}
-                  {draft.privateMode&&<div className="space-y-2"><p className="text-xs text-stone-600">The message body and signature are encrypted in this browser using a random key. Share the key with the recipient separately. Addresses and delivery information are not encrypted by this mode. Lost keys cannot be recovered. Working drafts still remain on this device.</p>
+                  {draft.privateMode&&<div className="space-y-2"><p className="text-xs text-stone-600">The message body, signature and up to three compressed photographs are encrypted in this browser using a random key. Paid voice/video uses the standard workflow. Share the key with the recipient separately. Addresses and delivery information are not encrypted by this mode. Lost keys cannot be recovered. Working drafts still remain on this device.</p>
                     {!privateKey?<button type="button" className="border border-teal-900 px-3 py-2 text-sm text-teal-900" onClick={()=>{setPrivateKey(generatePrivateKey());setPrivateKeyConfirmed(false)}}>Generate private key</button>:<><input aria-label="Private key" readOnly value={privateKey} className="w-full border p-2 font-mono text-xs"/><button type="button" className="border px-3 py-2 text-sm" onClick={()=>navigator.clipboard.writeText(privateKey).catch(()=>{})}>Copy key</button><label className="flex gap-2 text-xs"><input type="checkbox" checked={privateKeyConfirmed} onChange={e=>setPrivateKeyConfirmed(e.target.checked)}/> I saved this key securely and understand it cannot be recovered.</label></>}
                   </div>}
                 </div>

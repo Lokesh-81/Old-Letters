@@ -1,3 +1,5 @@
+import {validatePhotoAttachments} from './private-photos';
+import type {LetterAttachment} from '../types/letter';
 // Browser-only encryption using Web Crypto. The shared key is a random 256-bit secret;
 // it is never included in network requests or persisted by this module.
 export type ClientEnvelope={v:1;iv:string;data:string};
@@ -30,11 +32,11 @@ export async function decryptClientEnvelope<T>(value:ClientEnvelope,secret:strin
     return JSON.parse(dec.decode(data)) as T;
   }catch{throw Error('The private key is incorrect or this envelope has been damaged.');}
 }
-export type PrivateLetterBody={greeting:string;content:string;signoff:string;signature?:string};
+export type PrivateLetterBody={greeting:string;content:string;signoff:string;signature?:string;attachments?:LetterAttachment[]};
 export function validatePrivateBody(value:unknown):PrivateLetterBody{
   if(!value||typeof value!=='object')throw Error('Invalid private letter.');
   const v=value as Record<string,unknown>;
   if(typeof v.greeting!=='string'||typeof v.content!=='string'||typeof v.signoff!=='string'||(v.signature!==undefined&&typeof v.signature!=='string'))throw Error('Invalid private letter.');
   if(v.greeting.length>1000||v.content.length>100000||v.signoff.length>1000||String(v.signature||'').length>100)throw Error('Invalid private letter size.');
-  return {greeting:v.greeting,content:v.content,signoff:v.signoff,signature:v.signature as string|undefined};
+  return {greeting:v.greeting,content:v.content,signoff:v.signoff,signature:v.signature as string|undefined,...(v.attachments!==undefined?{attachments:validatePhotoAttachments(v.attachments)}:{})};
 }

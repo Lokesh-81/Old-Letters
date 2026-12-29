@@ -7,10 +7,14 @@ on:
   workflow_dispatch:
 
 permissions: {}
+concurrency:
+  group: oldletters-canonical-scheduler
+  cancel-in-progress: false
 
 jobs:
   trigger-delivery-tick:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Trigger Canonical Scheduler Endpoint
         shell: bash
@@ -27,8 +31,10 @@ jobs:
             exit 1
           fi
           echo "Pinging OLD-LETTERS delivery scheduler..."
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
           if ! HTTP_STATUS=$(curl --silent --show-error --max-time 60 \
-            --output /dev/null --write-out '%{http_code}' \
+            --output "$response" --write-out '%{http_code}' \
             --header "Authorization: Bearer ${CRON_SECRET}" \
             'https://oldletters.vercel.app/api/scheduler/tick'); then
             echo "::error::Network request to the scheduler failed."
@@ -36,9 +42,19 @@ jobs:
           fi
 
           echo "Status: $HTTP_STATUS"
-          # Never log the secret or the response body.
+          # Never log the secret or the response body. Only inspect completion flags.
           case "$HTTP_STATUS" in
-            200) echo "Scheduler tick completed successfully." ;;
+            200)
+              if ! jq -e '.success == true and .canonical == true' "$response" >/dev/null; then
+                echo "::error::Scheduler responded but did not confirm a completed tick."
+                exit 1
+              fi
+              echo "Scheduler tick completed successfully."
+              if jq -e '.delayed == true' "$response" >/dev/null; then
+                echo "::warning::Previous successful scheduler tick was over one hour ago."
+              fi
+              echo "## Delivery scheduler: completed (HTTP 200)" >> "$GITHUB_STEP_SUMMARY"
+              ;;
             401|403)
               echo "::error::Scheduler authorization failed. Check that GitHub Actions and Vercel Production use the same CRON_SECRET and that Vercel was redeployed."
               exit 1 ;;

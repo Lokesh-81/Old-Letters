@@ -68,6 +68,7 @@ import { ADMIN_EMAILS, isAdminEmail, isUserAdminRole } from './src/lib/admin';
 import { getClientIp, validateMediaSignature, validateScreenshotUrl } from './src/lib/security';
 import { sessionKey, signUserSession, verifyUserSession, signRecipientSession, verifyRecipientSession, secureEqual, keyedDigest, otpDigest, otpMatches, allowedOrigin, deliveryArrived, requiredVerification, parseCanonicalDelivery, paymentPrice, testOnly, isProduction } from './src/lib/server-security';
 import { dispatchWithRetry } from './src/lib/mail-outbox';
+import {validatePhotoAttachments} from './src/lib/private-photos';
 import { registerPasskeyRoutes, pendingFirstFactor, clearPending } from './src/lib/passkey-auth';
 import { protectLetterFields, readLetterFields, protectDeliveryToken, readDeliveryToken, encryptionReady,encryptionWritesEnabled,encryptionConfigurationStatus,protectValue,readValue } from './src/lib/private-data';
 
@@ -340,11 +341,12 @@ const requireAdmin: express.RequestHandler = async (req, res, next) => {
 // Opaque, user-scoped draft snapshots. The server never receives the draft key.
 app.get('/api/user/draft-vault',requireAuth,async(req,res)=>{
   try{res.set('Cache-Control','no-store');const row=await (await getDb()).collection('encryptedDraftVaults').findOne({_id:req.user!.id as any});
-    res.json({success:true,version:row?.version||0,envelope:row?.envelope});
+    res.json({success:true,ownerId:req.user!.id,version:row?.version||0,envelope:row?.envelope});
   }catch{res.status(503).json({success:false,error:'Draft vault unavailable.'});}
 });
 app.put('/api/user/draft-vault',requireAuth,async(req,res)=>{
   try{res.set('Cache-Control','no-store');if(!await checkDistributedRateLimit(req,res,'draft-vault:'+req.user!.id,20,15*60000))return res.status(429).json({success:false,error:'Too many sync requests.'});
+    if(req.body?.ownerId!==undefined&&req.body.ownerId!==req.user!.id)return res.status(403).json({success:false,error:'Draft vault account mismatch.'});
     const version=req.body?.version,parsed=ClientEnvelopeSchema.safeParse(req.body?.envelope);
     if(!Number.isSafeInteger(version)||version<0||!parsed.success)return res.status(400).json({success:false,error:'Invalid encrypted snapshot.'});
     const collection=(await getDb()).collection('encryptedDraftVaults'),uid=req.user!.id as any;
@@ -2395,7 +2397,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
 
     const input = parseResult.data;
     if (input.privateEnvelope || input.oneTimeRead) {
-      if (input.status !== 'SCHEDULED' || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || (Array.isArray(req.body.attachments)&&req.body.attachments.length)) return res.status(400).json({success:false,error:'Private-key and one-time letters support text-only scheduled correspondence.'});
+      if (input.status !== 'SCHEDULED' || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || (Array.isArray(req.body.attachments)&&req.body.attachments.length)) return res.status(400).json({success:false,error:'Private-key and one-time letters do not accept plaintext photographs or paid media.'});
       if (input.privateEnvelope && input.oneTimeRead) return res.status(400).json({success:false,error:'Choose private-key encryption or one-time reading, not both.'});
       if (input.privateEnvelope) {
         input.greeting='Encrypted letter';input.content='Encrypted letter — unlock locally.';input.signoff='Encrypted';input.signature=undefined;
@@ -2404,6 +2406,8 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
     if (input.allowReply && !req.user!.emailVerified) return res.status(403).json({success:false,error:'Verify your email before enabling Pen Pal replies.'});
     if (input.openWhen && input.type !== 'OPEN WHEN') return res.status(400).json({success:false,error:'Open When prompts belong to Open When letters.'});
     if(input.content.length>100000||input.greeting.length>1000||input.signoff.length>1000|| (req.body.attachments!==undefined && (!Array.isArray(req.body.attachments)||JSON.stringify(req.body.attachments).length>1000000)))return res.status(400).json({success:false,error:'Letter content or enclosures exceed the permitted size.'});
+    let safeAttachments:ReturnType<typeof validatePhotoAttachments>=[];
+    try{if(!input.privateEnvelope&&!input.oneTimeRead)safeAttachments=validatePhotoAttachments(req.body.attachments||[],1000000);}catch{return res.status(400).json({success:false,error:'Invalid or oversized photograph enclosure.'});}
     const trackingCode = 'OL-'+crypto.randomBytes(8).toString('hex').toUpperCase();
     const rawDeliveryToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = hashSha256(rawDeliveryToken);
@@ -2478,7 +2482,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
       templateId: input.templateId,
-      ...protectLetterFields(letterId.toString(),{salutation:input.greeting,body:input.content,signoff:input.signoff,signature:input.signature,attachments:req.body.attachments||[]}),
+      ...protectLetterFields(letterId.toString(),{salutation:input.greeting,body:input.content,signoff:input.signoff,signature:input.signature,attachments:safeAttachments}),
       status: input.status,
       deliveryDate,
       scheduledDeliveryAt: deliveryDate,
@@ -2703,7 +2707,7 @@ app.post('/api/letters', requireAuth, async (req: AuthenticatedRequest, res) => 
       content: input.content,
       signoff: input.signoff,
       signature: input.signature,
-      attachments: req.body.attachments || [],
+      attachments: safeAttachments,
       verificationMethod: input.verificationMethod,
       postedAt: now.toISOString(),
       scheduledDeliveryAt: deliveryDate.toISOString(),
@@ -3962,30 +3966,55 @@ export async function runDeliveryScheduler(db: any) {
   return processed;
 }
 
+// Private aggregate heartbeat. Never expose recipient identifiers or scheduler credentials.
+app.get('/api/admin/scheduler-health',requireAdmin,async(req,res)=>{
+  try{
+    const db=await getDb(), now=new Date();
+    const record=await db.collection('schedulerState').findOne({_id:'delivery-health' as any});
+    const lastSuccess=record?.lastSuccessAt?+new Date(record.lastSuccessAt):0;
+    const lastFailure=record?.lastFailureAt?+new Date(record.lastFailureAt):0;
+    const due=await db.collection('letters').countDocuments({status:{$in:['SCHEDULED','IN TRANSIT','IN_TRANSIT']},deliveryDate:{$lte:now}});
+    const pending=await db.collection('letters').countDocuments({arrivalDispatchPending:true,arrivalDispatchExpiresAt:{$gt:now}});
+    res.set('Cache-Control','no-store').json({success:true,status:lastFailure>lastSuccess?'error':!lastSuccess?'unknown':+now-lastSuccess>60*60000?'late':'healthy',
+      lastSuccessAt:record?.lastSuccessAt,lastFailureAt:record?.lastFailureAt,lastAttemptAt:record?.lastAttemptAt,deliveredLastTick:record?.deliveredLastTick||0,dueLetters:due,pendingArrivalEmails:pending});
+  }catch{return res.status(503).json({success:false,error:'Scheduler health unavailable.'});}
+});
+
 // Canonical production scheduler trigger endpoint (HTTP GET for Vercel Cron, POST for manual/testing)
 app.all(['/api/scheduler/tick', '/api/cron/delivery', '/api/internal/delivery/run'], async (req, res) => {
+  let heartbeat:any=null;
   try {
     const expectedSecret=process.env.CRON_SECRET;
     const incomingAuth=req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
     if (!testOnly() && (!expectedSecret || expectedSecret.length<32 || !incomingAuth || !secureEqual(incomingAuth,expectedSecret))) {
       return res.status(401).json({success:false,error:'Unauthorized cron dispatch.'});
     }
-
     const db = await getDb();
+    heartbeat=db.collection('schedulerState');
+    // Monitoring is best effort: failure to record telemetry must not interrupt delivery.
+    let delayed=false;
+    try{
+      const before=await heartbeat.findOne({_id:'delivery-health'});
+      const lastSuccess=before?.lastSuccessAt?+new Date(before.lastSuccessAt):0;
+      delayed=Boolean(lastSuccess&&Date.now()-lastSuccess>60*60000);
+      await heartbeat.updateOne({_id:'delivery-health'},{$set:{lastAttemptAt:new Date()}},{upsert:true});
+    }catch{}
     const result = await runDeliveryScheduler(db);
-
+    try{await heartbeat.updateOne({_id:'delivery-health'},{$set:{lastSuccessAt:new Date(),deliveredLastTick:result.deliveredCount}},{upsert:true});}catch{}
     res.json({
       success: true,
       endpoint: '/api/scheduler/tick',
       canonical: true,
       method: req.method,
       timestamp: new Date().toISOString(),
+      delayed,
       halfwayCount: result.halfwayCount,
       preArrivalCount: result.preArrivalCount,
       deliveredCount: result.deliveredCount,
       processed: result.deliveredLetters.length,
     });
   } catch (err: any) {
+    if(heartbeat)try{await heartbeat.updateOne({_id:'delivery-health'},{$set:{lastFailureAt:new Date()}},{upsert:true});}catch{}
     res.status(500).json({ success: false, error: 'An unexpected postal bureau error occurred. Please try again.' });
   }
 });
@@ -4569,7 +4598,7 @@ app.get(['/api/delivery/media/:token', '/api/delivery/media/:token/:storageKey',
     const resolved=await resolveLetterFromToken(token,db);
     if(!resolved)return res.status(404).json({success:false,error:'Invalid delivery token.'});
     const {letter,tokenHash,verificationMethod}=resolved;
-    if(letter.oneTimeRead||letter.privateEnvelope)return res.status(403).json({success:false,error:'Text-only correspondence has no media enclosures.'});
+    if(letter.oneTimeRead||letter.privateEnvelope)return res.status(403).json({success:false,error:'This privacy mode does not support paid voice/video enclosures.'});
     if (letter.status === 'CANCELLED')return res.status(410).json({success:false,error:'Letter cancelled.'});
 
     const nowMs = Date.now();

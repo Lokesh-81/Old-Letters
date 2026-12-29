@@ -262,6 +262,8 @@ export const LetterDetailModal: React.FC<LetterDetailModalProps> = ({
               {/* Signoff */}
               <div className="pt-4 border-t border-stone-300/40">
                 <p className="font-serif italic text-stone-600 text-sm">{letter.signoff || 'Yours in correspondence,'}</p>
+              {letter.attachments?.length>0&&<div className="grid grid-cols-1 sm:grid-cols-2 gap-4 my-5">{letter.attachments.map(photo=><figure key={photo.id} className="border border-stone-200 bg-white p-2"><img src={photo.url} alt={photo.caption||'Enclosed photograph'} loading="lazy" className="w-full object-contain max-h-72"/>{photo.caption&&<figcaption className="text-xs text-stone-600 mt-2">{photo.caption}</figcaption>}</figure>)}</div>}
+
                 <p className="font-serif text-base font-medium text-stone-900 mt-1">{letter.senderName}</p>
               </div>
 

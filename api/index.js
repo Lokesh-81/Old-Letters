@@ -2929,6 +2929,36 @@ async function dispatchWithRetry(db, letterId, kind, expiresAt, send, now = /* @
   return state;
 }
 
+// src/lib/private-photos.ts
+var photoPattern = /^data:image\/(jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/;
+function validPhotoDataUrl(value, max = 1e6) {
+  if (typeof value !== "string" || value.length > max) return false;
+  const match = photoPattern.exec(value);
+  if (!match || match[2].length % 4 !== 0) return false;
+  try {
+    const b = atob(match[2].slice(0, 24));
+    if (match[1] === "jpeg") return b.charCodeAt(0) === 255 && b.charCodeAt(1) === 216 && b.charCodeAt(2) === 255;
+    if (match[1] === "png") return b.slice(0, 8) === "\x89PNG\r\n\n";
+    if (match[1] === "webp") return b.slice(0, 4) === "RIFF" && b.slice(8, 12) === "WEBP";
+    return b.startsWith("GIF87a") || b.startsWith("GIF89a");
+  } catch {
+    return false;
+  }
+}
+function validatePhotoAttachments(raw, maxTotal = 4e5) {
+  if (!Array.isArray(raw) || raw.length > 3) throw Error("Attach up to three photographs.");
+  const out = [];
+  let total = 0;
+  for (const p of raw) {
+    if (!p || p.type !== "photo" || typeof p.id !== "string" || p.id.length > 100 || !validPhotoDataUrl(p.url, maxTotal) || typeof p.caption !== "undefined" && (typeof p.caption !== "string" || p.caption.length > 300) || typeof p.date !== "undefined" && (typeof p.date !== "string" || p.date.length > 100)) throw Error("Unsupported photograph. Use JPEG, PNG, WebP or GIF.");
+    const item = { id: p.id, type: "photo", url: p.url, ...p.caption !== void 0 ? { caption: p.caption } : {}, ...p.date !== void 0 ? { date: p.date } : {} };
+    total += JSON.stringify(item).length;
+    if (total > maxTotal) throw Error("Photographs exceed the enclosure limit. Choose smaller images.");
+    out.push(item);
+  }
+  return out;
+}
+
 // src/lib/passkey-auth.ts
 import crypto6 from "node:crypto";
 import { ObjectId as ObjectId2 } from "mongodb";
@@ -3410,7 +3440,7 @@ app.get("/api/user/draft-vault", requireAuth, async (req, res) => {
   try {
     res.set("Cache-Control", "no-store");
     const row = await (await getDb()).collection("encryptedDraftVaults").findOne({ _id: req.user.id });
-    res.json({ success: true, version: row?.version || 0, envelope: row?.envelope });
+    res.json({ success: true, ownerId: req.user.id, version: row?.version || 0, envelope: row?.envelope });
   } catch {
     res.status(503).json({ success: false, error: "Draft vault unavailable." });
   }
@@ -3419,6 +3449,7 @@ app.put("/api/user/draft-vault", requireAuth, async (req, res) => {
   try {
     res.set("Cache-Control", "no-store");
     if (!await checkDistributedRateLimit(req, res, "draft-vault:" + req.user.id, 20, 15 * 6e4)) return res.status(429).json({ success: false, error: "Too many sync requests." });
+    if (req.body?.ownerId !== void 0 && req.body.ownerId !== req.user.id) return res.status(403).json({ success: false, error: "Draft vault account mismatch." });
     const version = req.body?.version, parsed = ClientEnvelopeSchema.safeParse(req.body?.envelope);
     if (!Number.isSafeInteger(version) || version < 0 || !parsed.success) return res.status(400).json({ success: false, error: "Invalid encrypted snapshot." });
     const collection = (await getDb()).collection("encryptedDraftVaults"), uid = req.user.id;
@@ -5198,7 +5229,7 @@ app.post("/api/letters", requireAuth, async (req, res) => {
     }
     const input = parseResult.data;
     if (input.privateEnvelope || input.oneTimeRead) {
-      if (input.status !== "SCHEDULED" || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || Array.isArray(req.body.attachments) && req.body.attachments.length) return res.status(400).json({ success: false, error: "Private-key and one-time letters support text-only scheduled correspondence." });
+      if (input.status !== "SCHEDULED" || input.hasMediaAttachment || input.mediaStorageKey || input.paymentId || req.body.personalMessage?.paymentId || req.body.personalMessage?.mediaStorageKey || Array.isArray(req.body.attachments) && req.body.attachments.length) return res.status(400).json({ success: false, error: "Private-key and one-time letters do not accept plaintext photographs or paid media." });
       if (input.privateEnvelope && input.oneTimeRead) return res.status(400).json({ success: false, error: "Choose private-key encryption or one-time reading, not both." });
       if (input.privateEnvelope) {
         input.greeting = "Encrypted letter";
@@ -5210,6 +5241,12 @@ app.post("/api/letters", requireAuth, async (req, res) => {
     if (input.allowReply && !req.user.emailVerified) return res.status(403).json({ success: false, error: "Verify your email before enabling Pen Pal replies." });
     if (input.openWhen && input.type !== "OPEN WHEN") return res.status(400).json({ success: false, error: "Open When prompts belong to Open When letters." });
     if (input.content.length > 1e5 || input.greeting.length > 1e3 || input.signoff.length > 1e3 || req.body.attachments !== void 0 && (!Array.isArray(req.body.attachments) || JSON.stringify(req.body.attachments).length > 1e6)) return res.status(400).json({ success: false, error: "Letter content or enclosures exceed the permitted size." });
+    let safeAttachments = [];
+    try {
+      if (!input.privateEnvelope && !input.oneTimeRead) safeAttachments = validatePhotoAttachments(req.body.attachments || [], 1e6);
+    } catch {
+      return res.status(400).json({ success: false, error: "Invalid or oversized photograph enclosure." });
+    }
     const trackingCode = "OL-" + crypto7.randomBytes(8).toString("hex").toUpperCase();
     const rawDeliveryToken = crypto7.randomBytes(32).toString("hex");
     const tokenHash = hashSha2562(rawDeliveryToken);
@@ -5271,7 +5308,7 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       sealStyle: input.sealStyle,
       stampStyle: input.stampStyle,
       templateId: input.templateId,
-      ...protectLetterFields(letterId.toString(), { salutation: input.greeting, body: input.content, signoff: input.signoff, signature: input.signature, attachments: req.body.attachments || [] }),
+      ...protectLetterFields(letterId.toString(), { salutation: input.greeting, body: input.content, signoff: input.signoff, signature: input.signature, attachments: safeAttachments }),
       status: input.status,
       deliveryDate,
       scheduledDeliveryAt: deliveryDate,
@@ -5473,7 +5510,7 @@ app.post("/api/letters", requireAuth, async (req, res) => {
       content: input.content,
       signoff: input.signoff,
       signature: input.signature,
-      attachments: req.body.attachments || [],
+      attachments: safeAttachments,
       verificationMethod: input.verificationMethod,
       postedAt: now.toISOString(),
       scheduledDeliveryAt: deliveryDate.toISOString(),
@@ -6606,7 +6643,30 @@ async function runDeliveryScheduler(db) {
   }
   return processed;
 }
+app.get("/api/admin/scheduler-health", requireAdmin, async (req, res) => {
+  try {
+    const db = await getDb(), now = /* @__PURE__ */ new Date();
+    const record = await db.collection("schedulerState").findOne({ _id: "delivery-health" });
+    const lastSuccess = record?.lastSuccessAt ? +new Date(record.lastSuccessAt) : 0;
+    const lastFailure = record?.lastFailureAt ? +new Date(record.lastFailureAt) : 0;
+    const due = await db.collection("letters").countDocuments({ status: { $in: ["SCHEDULED", "IN TRANSIT", "IN_TRANSIT"] }, deliveryDate: { $lte: now } });
+    const pending2 = await db.collection("letters").countDocuments({ arrivalDispatchPending: true, arrivalDispatchExpiresAt: { $gt: now } });
+    res.set("Cache-Control", "no-store").json({
+      success: true,
+      status: lastFailure > lastSuccess ? "error" : !lastSuccess ? "unknown" : +now - lastSuccess > 60 * 6e4 ? "late" : "healthy",
+      lastSuccessAt: record?.lastSuccessAt,
+      lastFailureAt: record?.lastFailureAt,
+      lastAttemptAt: record?.lastAttemptAt,
+      deliveredLastTick: record?.deliveredLastTick || 0,
+      dueLetters: due,
+      pendingArrivalEmails: pending2
+    });
+  } catch {
+    return res.status(503).json({ success: false, error: "Scheduler health unavailable." });
+  }
+});
 app.all(["/api/scheduler/tick", "/api/cron/delivery", "/api/internal/delivery/run"], async (req, res) => {
+  let heartbeat = null;
   try {
     const expectedSecret = process.env.CRON_SECRET;
     const incomingAuth = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
@@ -6614,19 +6674,37 @@ app.all(["/api/scheduler/tick", "/api/cron/delivery", "/api/internal/delivery/ru
       return res.status(401).json({ success: false, error: "Unauthorized cron dispatch." });
     }
     const db = await getDb();
+    heartbeat = db.collection("schedulerState");
+    let delayed = false;
+    try {
+      const before = await heartbeat.findOne({ _id: "delivery-health" });
+      const lastSuccess = before?.lastSuccessAt ? +new Date(before.lastSuccessAt) : 0;
+      delayed = Boolean(lastSuccess && Date.now() - lastSuccess > 60 * 6e4);
+      await heartbeat.updateOne({ _id: "delivery-health" }, { $set: { lastAttemptAt: /* @__PURE__ */ new Date() } }, { upsert: true });
+    } catch {
+    }
     const result = await runDeliveryScheduler(db);
+    try {
+      await heartbeat.updateOne({ _id: "delivery-health" }, { $set: { lastSuccessAt: /* @__PURE__ */ new Date(), deliveredLastTick: result.deliveredCount } }, { upsert: true });
+    } catch {
+    }
     res.json({
       success: true,
       endpoint: "/api/scheduler/tick",
       canonical: true,
       method: req.method,
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      delayed,
       halfwayCount: result.halfwayCount,
       preArrivalCount: result.preArrivalCount,
       deliveredCount: result.deliveredCount,
       processed: result.deliveredLetters.length
     });
   } catch (err) {
+    if (heartbeat) try {
+      await heartbeat.updateOne({ _id: "delivery-health" }, { $set: { lastFailureAt: /* @__PURE__ */ new Date() } }, { upsert: true });
+    } catch {
+    }
     res.status(500).json({ success: false, error: "An unexpected postal bureau error occurred. Please try again." });
   }
 });
@@ -7113,7 +7191,7 @@ app.get(["/api/delivery/media/:token", "/api/delivery/media/:token/:storageKey",
     const resolved = await resolveLetterFromToken(token, db);
     if (!resolved) return res.status(404).json({ success: false, error: "Invalid delivery token." });
     const { letter, tokenHash, verificationMethod } = resolved;
-    if (letter.oneTimeRead || letter.privateEnvelope) return res.status(403).json({ success: false, error: "Text-only correspondence has no media enclosures." });
+    if (letter.oneTimeRead || letter.privateEnvelope) return res.status(403).json({ success: false, error: "This privacy mode does not support paid voice/video enclosures." });
     if (letter.status === "CANCELLED") return res.status(410).json({ success: false, error: "Letter cancelled." });
     const nowMs = Date.now();
     const { ms: deliveryTimeMs } = resolveDeliveryDate(letter);

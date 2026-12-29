@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect } from 'react';
 import {PrivateAnalytics} from './PrivateAnalytics';
+import {SchedulerHealth} from './SchedulerHealth';
 import { fetchAdminPayments, verifyAdminPayment, triggerSchedulerTick, apiFetch, normalizeApiError } from '../../lib/api';
 import { PaymentRecord } from '../../types/backend';
 import { isAdminEmail, isUserAdminRole } from '../../lib/admin';
@@ -212,6 +213,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   return (
     <div className="min-h-screen bg-[#faf9f7] py-8 sm:py-12 px-4 sm:px-6 lg:px-8 font-sans">
       <div className="max-w-6xl mx-auto space-y-6">
+        <SchedulerHealth/>
         <PrivateAnalytics/>
         {/* Top Header Card */}
         <div className="bg-white border border-[#eae4da] shadow-paper p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
