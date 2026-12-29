@@ -3587,20 +3587,25 @@ app.post(['/api/delivery/verify', '/api/delivery/verify/:token', '/api/delivery/
         await recipientsColl.updateOne({ _id: recipient._id }, { $set: { verifiedAt: now } });
       }
 
-      await eventsColl.insertOne({
-        _id: new ObjectId(),
-        letterId: letter._id,
-        eventType: 'RECIPIENT_VERIFIED',
-        metadata: { method: verificationMethod },
-        createdAt: now,
-      });
-
-      await eventsColl.insertOne({
-        _id: new ObjectId(),
-        letterId: letter._id,
-        eventType: 'LETTER_OPENED',
-        createdAt: now,
-      });
+      // The delivery-events collection has a unique (letterId, eventType) index.
+      // Retries and parallel unseals must not fail before the atomic one-time claim.
+      for (const event of [
+        { eventType: 'RECIPIENT_VERIFIED', metadata: { method: verificationMethod } },
+        { eventType: 'LETTER_OPENED' },
+      ]) {
+        const eventKey = { letterId: letter._id, eventType: event.eventType };
+        try {
+          await eventsColl.updateOne(
+            eventKey,
+            { $setOnInsert: { ...eventKey, ...(event.metadata ? { metadata: event.metadata } : {}), createdAt: now } },
+            { upsert: true }
+          );
+        } catch (err: any) {
+          // A concurrent request may have won the upsert. Only suppress the
+          // duplicate if that exact event now exists; other errors fail closed.
+          if (err?.code !== 11000 || !await eventsColl.findOne(eventKey)) throw err;
+        }
+      }
 
       const paidList = await (
         await paidFeaturesColl.find({

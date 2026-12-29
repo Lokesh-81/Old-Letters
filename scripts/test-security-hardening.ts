@@ -48,10 +48,11 @@ function match(doc:any,q:any):boolean {
 }
 class MemoryCollection {
   docs:any[]=[];
+  constructor(private name:string){}
   async findOne(q:any,opts?:any){let d=this.docs.filter(x=>match(x,q));if(opts?.sort?.createdAt===-1)d.sort((a,b)=>+b.createdAt-+a.createdAt);return d.length?{...d[0]}:null}
   find(q:any){const rows=()=>this.docs.filter(x=>match(x,q)).map(x=>({...x}));return {toArray:async()=>rows(),limit:(n:number)=>({toArray:async()=>rows().slice(0,n)}),sort:()=>({toArray:async()=>rows()})}}
   async countDocuments(q:any){return this.docs.filter(x=>match(x,q)).length}
-  async insertOne(doc:any){const id=doc._id||new ObjectId();if(this.docs.some(d=>eq(d._id,id)))throw Object.assign(Error('duplicate'),{code:11000});this.docs.push({...doc,_id:id});return {insertedId:id}}
+  async insertOne(doc:any){const id=doc._id||new ObjectId();if(this.docs.some(d=>eq(d._id,id)||(this.name==='deliveryEvents'&&eq(d.letterId,doc.letterId)&&eq(d.eventType,doc.eventType))))throw Object.assign(Error('duplicate'),{code:11000});this.docs.push({...doc,_id:id});return {insertedId:id}}
   async updateOne(q:any,u:any,o?:any){
     let d=this.docs.find(x=>match(x,q));if(!d&&o?.upsert){d={...q,_id:q._id||new ObjectId(),...u.$setOnInsert};this.docs.push(d)}
     if(!d)return {modifiedCount:0};
@@ -67,7 +68,7 @@ class MemoryCollection {
 }
 class MemoryDb {
   cols=new Map<string,MemoryCollection>();
-  collection(name:string){if(!this.cols.has(name))this.cols.set(name,new MemoryCollection());return this.cols.get(name)!;}
+  collection(name:string){if(!this.cols.has(name))this.cols.set(name,new MemoryCollection(name));return this.cols.get(name)!;}
 }
 const uri=process.env.MONGODB_URI;
 if(uri&&!/^mongodb:\/\/(127\.0\.0\.1|localhost)(:27017)?\/?$/.test(uri))throw Error('Security tests require isolated localhost MongoDB, never production');
@@ -364,6 +365,8 @@ try{
  assert.equal(openAttempts.find(x=>x.status===200)?.data.letter.content,'Read once fixture.');
  assert.equal((await req('/api/delivery/token/'+onceToken)).status,410);
  assert.equal(readLetterFields(await db.collection('letters').findOne({_id:onceId})).body,'Read once fixture.');
+ assert.equal(await db.collection('deliveryEvents').countDocuments({letterId:onceId,eventType:'RECIPIENT_VERIFIED'}),1);
+ assert.equal(await db.collection('deliveryEvents').countDocuments({letterId:onceId,eventType:'LETTER_OPENED'}),1);
  check('one-time access is atomic, cannot be read through GET, and preserves sender archive',()=>{});
  assert.equal((await req('/api/analytics/public-view',{page:'recipient'})).status,400);
  assert.equal((await req('/api/analytics/public-view',{page:'landing',email})).status,400);
