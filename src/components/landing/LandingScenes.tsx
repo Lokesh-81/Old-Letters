@@ -1,114 +1,59 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
-import { TEMPLATES } from '../../data/mockData';
-import { LetterTemplate, LetterType, TemplateCategory } from '../../types/letter';
-import { AtelierPaper } from '../atelier/AtelierPaper';
-import { atelierDesigns } from '../atelier/designs';
+import React,{useState,useEffect,useRef} from 'react';
+import {createPortal} from 'react-dom';
+import {motion,useReducedMotion} from 'framer-motion';
+import {ArrowUpRight,ArrowRight,LockKeyhole,KeyRound,ShieldCheck,Clock3,Mail,PenLine,BookOpen,CalendarDays,Inbox,ChevronRight,X} from 'lucide-react';
+import {TEMPLATES} from '../../data/mockData';
+import {LetterTemplate,LetterType,TemplateCategory} from '../../types/letter';
+import {AtelierPaper} from '../atelier/AtelierPaper';
+import {atelierDesigns} from '../atelier/designs';
 import Footer23 from '../ui/index';
-import { KineticTextReveal } from '../ui/kinetic-text-reveal';
-import './LandingV2.css';
-
+import {CinematicJourney} from '../romance/CinematicJourney';
+import {StationeryCarousel} from '../romance/StationeryCarousel';
+import {ScrollCinema} from '../romance/ScrollCinema';
+import {SampleLetterDialog} from '../romance/SampleLetterDialog';
+import './Romance.css';
 interface LandingScenesProps {
-  onSelectLetterType: (type: LetterType) => void;
-  onSelectStationery?: (template: LetterTemplate) => void;
-  onStartWriting: () => void;
-  onExploreHowItWorks?: () => void;
-  onNavigateLegal?: (view: 'cookies' | 'privacy' | 'terms') => void;
-  onNavigateArchive?: () => void;
-  onOpenBureau?: () => void;
-  onOpenCookiePreferences?: () => void;
+ onSelectLetterType:(type:LetterType)=>void;onSelectStationery?:(template:LetterTemplate)=>void;onStartWriting:()=>void;onExploreHowItWorks?:()=>void;onNavigateLegal?:(view:'cookies'|'privacy'|'terms')=>void;onNavigateArchive?:()=>void;onOpenBureau?:()=>void;onOpenCookiePreferences?:()=>void;onSampleDelivery?:()=>void;
 }
-const collection = TEMPLATES.filter(t => !!atelierDesigns[t.id]);
-const featured = ['love-letter', 'vintage-postcard', 'personal-diary', 'midnight-archive', 'pressed-flowers'];
-const screens = [
-  { name: 'Your bureau', file: 'bureau-shot.jpg', desc: 'See upcoming deliveries, past letters and drafts at a glance.', action: 'Explore the bureau' },
-  { name: 'Writing desk', file: 'composer-shot.jpg', desc: 'Write on beautiful stationery and preview your letter before sealing it.', action: 'Open the writing desk' },
-  { name: 'Delivery tracking', file: 'tracking-shot.jpg', desc: 'Follow the scheduled arrival and recipient verification details.', action: 'View your archive' },
-];
-const occasions: { id: string; title: string; detail: string; type: LetterType }[] = [
-  { id: 'love-letter', title: 'For someone you love', detail: 'Anniversaries, long-distance love, and the words you haven’t said.', type: 'LOVE' },
-  { id: 'birthday', title: 'For a day that matters', detail: 'Birthdays, graduations, milestones and congratulations.', type: 'BIRTHDAY' },
-  { id: 'future-letter', title: 'For your future self', detail: 'Time capsules, memories and promises to keep.', type: 'FUTURE LETTER' },
-];
-const workflow = [
-  { title: 'Write something personal', copy: 'Choose stationery, write your letter and optionally include a voice or video message.', symbol: '✎' },
-  { title: 'Choose the moment', copy: 'Enter the recipient’s email, set your delivery date, and choose their verification method.', symbol: '48h' },
-  { title: 'Let it travel', copy: 'Seal your letter and let the scheduled delivery do the waiting for you.', symbol: '✉' },
-  { title: 'Open at the right time', copy: 'After the waiting period, your recipient can open their letter from the delivery link.', symbol: '✓' },
-];
-const security = [
-  ['Held until delivery', 'The letter is scheduled with a minimum 48-hour wait. Recipient access is governed by the delivery time.'],
-  ['Recipient verification', 'Choose a delivery link, one-time passcode or secret passphrase for unsealing.'],
-  ['Account and media controls', 'Email or Google sign-in, hashed passwords, access controls, rate limits and private media handling.'],
-  ['Your data, your choice', 'Manage notification preferences, export correspondence or request account deletion.'],
-];
-
-function Reveal({ children, index = 0, className = '' }: { children: React.ReactNode; index?: number; className?: string }) {
-  const reduced = useReducedMotion();
-  return <motion.div className={className} initial={reduced ? false : { opacity: 0, y: 26, filter: 'blur(4px)' }} whileInView={{ opacity: 1, y: 0, filter: 'blur(0px)' }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: reduced ? 0 : .65, delay: reduced ? 0 : Math.min(index, 4) * .08 }}>{children}</motion.div>;
+const collection=TEMPLATES.filter(t=>!!atelierDesigns[t.id]);
+function Reveal({children,className='',delay=0}:{children:React.ReactNode;className?:string;delay?:number}){
+ const reduced=useReducedMotion();
+ return <motion.div className={className} initial={false} whileInView={{opacity:1,y:0,scale:1}} viewport={{once:true,amount:.12}} transition={{duration:reduced?0:1.02,delay,ease:[.21,.8,.25,1]}}>{children}</motion.div>;
 }
-
-export function LandingScenes({ onSelectLetterType, onSelectStationery, onStartWriting, onExploreHowItWorks, onNavigateLegal, onNavigateArchive, onOpenBureau, onOpenCookiePreferences }: LandingScenesProps) {
-  const [screen, setScreen] = useState(0);
-  const [all, setAll] = useState(false);
-  const [filter, setFilter] = useState<'ALL' | TemplateCategory>('ALL');
-  const productRef = useRef<HTMLElement>(null);
-  const pinRef = useRef<HTMLDivElement>(null);
-  const manualY = useRef<number | null>(null);
-  const reduced = useReducedMotion();
-  const gallery = all ? collection.filter(t => filter === 'ALL' || t.category === filter) : featured.map(id => collection.find(t => t.id === id)!).filter(Boolean);
-  const select = (template: LetterTemplate) => onSelectStationery ? onSelectStationery(template) : onStartWriting();
-
-  useEffect(() => {
-    if (reduced) return;
-    let raf = 0;
-    const tick = () => {
-      raf = 0;
-      const el = productRef.current, pin = pinRef.current;
-      if (!el || !pin || innerWidth < 900 || innerHeight < 650) return;
-      const rect = el.getBoundingClientRect();
-      const travel = Math.max(1, el.offsetHeight - pin.offsetHeight);
-      const progress = Math.max(0, Math.min(1, (105 - rect.top) / travel));
-      pin.style.setProperty('--chapter-progress', String(progress));
-      if (manualY.current !== null && Math.abs(scrollY - manualY.current) > 180) manualY.current = null;
-      if (manualY.current === null && rect.top < innerHeight / 2 && rect.bottom > 120) setScreen(Math.min(2, Math.floor(progress * 3.00001)));
-    };
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(tick); };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll); onScroll();
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onScroll); };
-  }, [reduced]);
-
-  return <>
-    <div className="ol-v2">
-      <section id="how-it-works-section" className="ol-section">
-        <div className="ol-container ol-split ol-head">
-          <h2><KineticTextReveal text="For the things a text message can't say." /></h2>
-          <Reveal><p className="ol-lead">Old Letters is a digital correspondence desk. Write a personal letter, choose when it arrives, and let someone open it at exactly the right moment.</p><div className="ol-actions"><button className="ol-primary" onClick={onStartWriting}>Write your first letter</button><button className="ol-text" onClick={() => productRef.current?.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth' })}>See the writing desk</button></div></Reveal>
-        </div>
-        <div id="letter-types" className="ol-container ol-occasion-grid">
-          {occasions.map((o,i) => <Reveal key={o.id} index={i}><button className={'ol-occasion style-'+o.id} onClick={() => { const t = collection.find(t=>t.id===o.id); t && onSelectStationery ? select(t) : onSelectLetterType(o.type); }}><div className="stationery-art"><AtelierPaper template={collection.find(t=>t.id===o.id)!} mini /></div><strong>{o.title}</strong><span>{o.detail}</span></button></Reveal>)}
-        </div>
-      </section>
-      <section className="ol-section ol-product" ref={productRef}>
-        <div className="ol-container ol-product-pin" ref={pinRef}>
-          <div className="ol-split ol-head"><h2><KineticTextReveal text="Your correspondence, beautifully organized." /></h2><p className="ol-lead">Explore your bureau, writing desk and delivery tracking.</p></div>
-          <div className="ol-tabs" role="tablist" aria-label="Product preview">{screens.map((s,index) => <button key={s.name} role="tab" aria-selected={index===screen} onClick={() => { manualY.current = scrollY; setScreen(index); }} className={index===screen?'active':''}>{s.name}</button>)}</div>
-          <div className="ol-preview-stage"><div className="ol-preview-frame"><div className="ol-browser-bar"><span>● ● ●</span><span>Interface design preview</span><span>Old Letters</span></div><motion.img key={screen} src={'/stationery/'+screens[screen].file} alt={screens[screen].name+' design preview with sample data'} loading="lazy" decoding="async" initial={reduced?false:{opacity:.4,x:20}} animate={{opacity:1,x:0}} transition={{duration:reduced?0:.55}} /></div></div>
-          <div className="ol-preview-caption"><p>{screens[screen].desc}</p><button className="ol-primary" onClick={screen===0?onOpenBureau||onNavigateArchive:screen===1?onStartWriting:onNavigateArchive}>{screens[screen].action}</button></div>
-        </div>
-      </section>
-      <section className="ol-section ol-workflow"><div className="ol-container">
-        <div className="ol-split ol-head"><h2><KineticTextReveal text="From your desk. To their inbox." /></h2><p className="ol-lead">No physical postage or address required. Send a digital letter to an email address. Old Letters takes care of the wait.</p></div>
-        <div className="ol-workflow-grid">{workflow.map((step,i)=><Reveal key={step.title} index={i}><article><div className="ol-workflow-art" aria-hidden="true"><span>{step.symbol}</span></div><h3>{step.title}</h3><p>{step.copy}</p></article></Reveal>)}</div>
-      </div></section>
-      <section id="stationery" className="ol-section"><div className="ol-container"><div className="ol-split ol-head"><div><h2><KineticTextReveal text="A letter should feel like yours." /></h2><p className="ol-lead">22 distinct stationery styles. Find the right one for your story.</p></div><button className="ol-outline ol-end" onClick={()=>{setAll(!all);setFilter('ALL');}}>{all?'Show curated collection':'Browse all stationery'}</button></div>
-        {all && <div className="ol-tabs ol-filters" aria-label="Filter stationery">{(['ALL',...new Set(collection.map(t=>t.category))] as ('ALL'|TemplateCategory)[]).map(c=><button key={c} className={filter===c?'active':''} aria-pressed={filter===c} onClick={()=>setFilter(c)}>{c==='ALL'?'All styles':c[0]+c.slice(1).toLowerCase()}</button>)}</div>}
-        <div className={all?'gallery-grid ol-cards':'editorial-gallery ol-cards'}>{gallery.map((t,i)=><Reveal key={t.id} index={i} className="ol-gallery-reveal"><button className={'stationery-card style-'+t.id} onClick={()=>select(t)}><div className="stationery-art"><AtelierPaper template={t} mini /></div><div className="stationery-meta"><div><h3>{t.name}</h3><span>{t.category.toLowerCase()}</span></div></div></button></Reveal>)}</div>
-      </div></section>
-      <section className="ol-section ol-security"><div className="ol-container ol-split"><div><h2><KineticTextReveal text="Private by design. Clear by choice." /></h2><p className="ol-lead">A letter is personal. Understand how account access, recipient verification and scheduled delivery work before you send.</p><button className="ol-text" onClick={()=>onNavigateLegal?.('privacy')}>Read privacy and security details</button></div><div className="ol-security-list">{security.map(([title,copy],i)=><Reveal key={title} index={i}><article><h3>{title}</h3><p>{copy}</p></article></Reveal>)}</div></div></section>
-      <section className="ol-section"><div className="ol-container ol-split"><h2><KineticTextReveal text="Before you write." /></h2><div className="ol-faq">{[['Is this a physical letter or a digital letter?','It is digital. Your recipient receives an email and opens the letter in their browser.'],['Do I have to wait 48 hours?','Yes. Choose a scheduled delivery at least 48 hours away.'],['Can I send a voice or video message?','Optional voice and video enclosures are available on the real writing desk.'],['Can the recipient read it early?','Recipient access is controlled by the scheduled delivery time and your chosen verification method.']].map(([q,a])=><details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div></div></section>
-    </div>
+function Heading({children}:{children:React.ReactNode}){const reduced=useReducedMotion();return <div className="r-title-mask"><motion.h2 initial={false} whileInView={{y:0,opacity:1}} viewport={{once:true,amount:.06}} transition={{duration:1.12,ease:[.17,.8,.22,1]}}>{children}</motion.h2></div>;}
+const useCases=[
+ {id:'love-letter',title:'Across the distance',copy:'For your person, no matter how many miles separate you.',type:'LOVE'},
+ {id:'future-letter',title:'To your future self',copy:'A little time capsule of who you are today.',type:'FUTURE LETTER'},
+ {id:'personal-diary',title:'When they need you',copy:'Open-when letters, encouragement and the quiet things that matter.',type:'OPEN WHEN'},
+] as const;
+function ProductPreview({screen}:{screen:number}){
+ return <div className="r-product-window"><div className="r-product-top"><span className="r-window-dots">● ● ●</span><span>OLD LETTERS / {['BUREAU','WRITING DESK','ARCHIVE'][screen]}</span><span>Sample account</span></div><div className="r-product-body">
+ <aside><span className="r-product-brand">Old Letters</span><span className="r-product-label">YOUR CORRESPONDENCE</span>{[[BookOpen,'Overview'],[PenLine,'Write a letter'],[Mail,'Sent letters'],[Inbox,'Received'],[CalendarDays,'Delivery calendar']].map(([Icon,label],i)=>{const I=Icon as typeof Mail;return <div className={i===(screen===0?0:screen===1?1:2)?'selected':''} key={String(label)}><I size={16}/>{String(label)}</div>})}</aside>
+ <motion.div className="r-product-content" key={screen} initial={{opacity:0,x:14}} animate={{opacity:1,x:0}} transition={{duration:.4}}>
+ {screen===0?<><span className="r-product-label">YOUR PRIVATE BUREAU</span><h3>Good afternoon, Alex.</h3><p>A space for the words that matter.</p><div className="r-product-stats">{[['Sent letters','12'],['In transit','3'],['Received','8']].map(([a,b])=><div key={a}><b>{b}</b><span>{a}</span></div>)}</div><h4>On their way</h4><div className="r-product-letter"><div className="r-mini-envelope">✉</div><div><b>To someone special</b><p>Love letter · due in 2 days</p></div><span>In transit</span></div><div className="r-product-letter"><div className="r-mini-envelope gold">✉</div><div><b>For my future self</b><p>Time capsule · scheduled</p></div><span>Scheduled</span></div></>:screen===1?<><span className="r-product-label">COMPOSE / STATIONERY</span><h3>Make it yours.</h3><div className="r-product-compose"><div><label>Recipient</label><div className="r-fake-input">Someone special</div><label>Your message</label><div className="r-fake-text">Dear you,</div><div className="r-fake-text long">I hope this little letter finds you well...</div><label>Delivery date</label><div className="r-fake-input">In 7 days</div></div><AtelierPaper mini template={collection[0]}/></div></>:<><span className="r-product-label">DELIVERY TRACKING</span><h3>Every letter has a journey.</h3><p>To someone special · OL-PREVIEW</p><div className="r-timeline">{['Written and sealed','In transit','Scheduled arrival','Opened by recipient'].map((a,i)=><div key={a} className={i<2?'done':''}><i/>{a}<span>{i===0?'Completed':i===1?'Now':'Upcoming'}</span></div>)}</div></>}
+ </motion.div></div></div>;
+}
+export function LandingScenes({onSelectLetterType,onSelectStationery,onStartWriting,onExploreHowItWorks,onNavigateLegal,onNavigateArchive,onOpenBureau,onOpenCookiePreferences,onSampleDelivery}:LandingScenesProps){
+ const [screen,setScreen]=useState(0),[all,setAll]=useState(false),[filter,setFilter]=useState('ALL');
+ const galleryDialog=useRef<HTMLDialogElement>(null);
+ const [sampleOpen,setSampleOpen]=useState(false);
+ useEffect(()=>{const d=galleryDialog.current;if(!d)return;if(all&&!d.open)d.showModal();else if(!all&&d.open)d.close();},[all]);
+ useEffect(()=>{if(!all)return;const before=document.body.style.overflow;document.body.style.overflow='hidden';return()=>{document.body.style.overflow=before};},[all]);
+ const select=(t:LetterTemplate)=>{setAll(false);onSelectStationery?onSelectStationery(t):onStartWriting();};
+ const chosen=['love-letter','midnight-archive','pressed-flowers','vintage-postcard','future-letter','birthday'];
+ const gallery=all?collection.filter(t=>filter==='ALL'||t.category===filter):chosen.map(id=>collection.find(t=>t.id===id)).filter((t):t is LetterTemplate=>!!t);
+ return <><div className="romance-landing"><div className="r-film-track"><div className="r-film-stage">
+ <section id="how-it-works-section" className="r-intro r-section"><div className="r-wrap r-intro-grid"><div className="r-intro-copy"><Reveal><p className="r-kicker">The art of digital correspondence</p></Reveal><Heading>Words worth<br/> <em>waiting for.</em></Heading><Reveal delay={.12}><p className="r-lead">Some feelings deserve more than a notification. Write a personal digital letter, seal it, and choose the day it arrives in someone's inbox.</p><div className="r-action-row"><button onClick={onStartWriting} className="r-button">Write a letter <ArrowUpRight size={18}/></button><a href="#r-product" className="r-link">Explore the experience <ArrowRight size={17}/></a></div><p className="r-note">Digital delivery · A minimum of 48 hours in transit</p></Reveal></div><Reveal className="r-photo"><img src="/stationery/romance-still.webp" alt="Wine-red wax-sealed envelope on ivory writing paper"/><div className="r-photo-caption"><span>Slow down. Say what matters.</span><span>Old Letters</span></div></Reveal></div></section>
+ <section className="r-section r-occasions" id="letter-types"><div className="r-wrap"><div className="r-section-heading"><Heading>For every kind<br/> of <em>feeling.</em></Heading><Reveal><p>For love, friendship, memories and the things you can only put into words.</p></Reveal></div><div className="r-occasion-grid">{useCases.map((u,i)=>{const template=collection.find(t=>t.id===u.id)||collection[i];return <Reveal key={u.id} delay={i*.09}><button className={'r-occasion r-occasion-'+i} onClick={()=>onSelectLetterType(u.type)}><div className="r-occasion-art"><AtelierPaper mini template={template}/></div><div className="r-occasion-caption"><div><h3>{u.title}</h3><p>{u.copy}</p></div><ArrowUpRight/></div></button></Reveal>})}</div></div></section>
+ <CinematicJourney onSampleDelivery={onSampleDelivery||(()=>setSampleOpen(true))}/>
+ <section className="r-section r-product" id="r-product"><div className="r-wrap"><div className="r-section-heading"><Heading>A desk of <em>your own.</em></Heading><Reveal><p>Write, keep drafts, discover incoming letters and follow every delivery from one personal bureau.</p></Reveal></div><div className="r-tabs" role="tablist">{['Your bureau','Writing desk','Delivery tracking'].map((a,i)=><button key={a} role="tab" aria-selected={screen===i} className={screen===i?'active':''} onClick={()=>setScreen(i)}>{a}</button>)}</div><Reveal><ProductPreview screen={screen}/></Reveal><div className="r-product-foot"><span>Interactive interface illustration with sample data.</span><button className="r-link" onClick={screen===0?onOpenBureau:screen===1?onStartWriting:onNavigateArchive}>Open full {['bureau','writing desk','archive'][screen]} <ArrowUpRight size={17}/></button></div></div></section>
+ <section className="r-section r-workflow"><div className="r-wrap"><div className="r-section-heading"><Heading>Simple by <em>intention.</em></Heading><Reveal><p>No physical postage or street address. Only a few minutes, an email address, and the thought that counts.</p></Reveal></div><div className="r-steps">{[[PenLine,'Write your letter','Choose a paper, add your words and optionally attach a photo.'],[CalendarDays,'Choose the day','Pick an email address, a delivery date and a verification method.'],[Mail,'Seal and send','The letter waits until the chosen delivery time.'],[BookOpen,'They open it','Your recipient unseals the letter in their browser.']].map(([Icon,title,copy],i)=>{const I=Icon as typeof Mail;return <Reveal key={String(title)} delay={i*.07}><article><I size={30} strokeWidth={1.3}/><h3>{String(title)}</h3><p>{String(copy)}</p></article></Reveal>})}</div></div></section>
+ <section id="stationery" className="r-section r-stationery"><div className="r-wrap"><div className="r-section-heading"><div><Heading>Paper with <em>personality.</em></Heading><p>Explore {collection.length} stationery designs in three dimensions, then choose the one that feels like you.</p></div><button className="r-button r-outline" onClick={()=>{setAll(!all);setFilter('ALL')}}>{all?'Hide collection grid':'View all designs'} <ArrowRight size={18}/></button></div><StationeryCarousel templates={collection} onSelect={select}/></div></section>
+ <section className="r-section r-security"><div className="r-wrap r-security-grid"><div><p className="r-kicker">Your words are personal</p><Heading>Private, <em>by design.</em></Heading><p>Know who's opening your letter and when. Choose the protection that fits your correspondence.</p><button className="r-link" onClick={()=>onNavigateLegal?.('privacy')}>Privacy & security details <ArrowUpRight size={17}/></button></div><div>{[[LockKeyhole,'Private letters','Optional client-side private-key encryption protects confidential correspondence.'],[KeyRound,'Account protection','Passkeys, session management and optional two-factor verification.'],[Clock3,'Time-locked delivery','Recipient access is controlled by the chosen arrival time.'],[ShieldCheck,'Recipient verification','Choose a delivery link, one-time code or passphrase.']].map(([Icon,title,copy],i)=>{const I=Icon as typeof Mail;return <Reveal key={String(title)} delay={i*.07}><div className="r-security-item"><I size={25}/><div><h3>{String(title)}</h3><p>{String(copy)}</p></div></div></Reveal>})}</div></div></section>
+ <ScrollCinema/></div></div><section className="r-section r-faq"><div className="r-wrap r-security-grid"><Heading>Before you <em>write.</em></Heading><div>{[['Is this a physical letter?','No. Your letter is digital and the recipient opens it from an email link.'],['Can I deliver it immediately?','Delivery is scheduled with a minimum 48-hour waiting period.'],['What can I include?','Choose stationery, add text, and optionally include photos or available voice and video enclosures.'],['Can a recipient open it early?','The scheduled delivery gate and your chosen verification apply.']].map(([q,a])=><details key={q}><summary>{q}<ChevronRight size={18}/></summary><p>{a}</p></details>)}</div></div></section>
+ </div>
+{createPortal(<dialog ref={galleryDialog} onClose={()=>setAll(false)} onCancel={()=>setAll(false)} aria-labelledby="r-collection-title" className="r-collection-dialog romance-landing"><div className="r-collection-heading"><h2 id="r-collection-title">Choose your stationery</h2><button className="r-close-collection" onClick={()=>setAll(false)} aria-label="Close collection"><X size={23}/></button></div>{all&&<div className="r-tabs">{['ALL',...new Set(collection.map(t=>t.category))].map(c=><button key={c} className={filter===c?'active':''} onClick={()=>setFilter(c)}>{c==='ALL'?'All':c.toLowerCase()}</button>)}</div>}{all&&<div className={'r-gallery '+(all?'r-all':'')}>{gallery.map((t,i)=><Reveal key={t.id} delay={Math.min(i,5)*.055}><button className={'r-stationery-card r-card-'+(i%6)} onClick={()=>select(t)}><div className="r-stationery-art"><AtelierPaper mini template={t}/></div><div className="r-stationery-caption"><div><h3>{t.name}</h3><span>{t.category.toLowerCase()}</span></div><ArrowUpRight size={19}/></div></button></Reveal>)}</div>}</dialog>,document.body)}
+    {sampleOpen&&createPortal(<SampleLetterDialog onClose={()=>setSampleOpen(false)}/>,document.body)}
     <Footer23 brandName="OLD-LETTERS" ctaHeading="Some things are easier to write than say." ctaSubtitle="A digital correspondence service restoring intentional tempo, physical wax unsealing, and meaningful connection." getDemoLabel="HOW IT WORKS" signInLabel="WRITE A LETTER" onWriteClick={onStartWriting} onHowItWorksClick={onExploreHowItWorks} onNavigateLegal={onNavigateLegal} onNavigateArchive={onNavigateArchive} onSelectStationery={(id)=>{const t=collection.find(x=>x.id===id);if(t)select(t);}} onOpenCookiePreferences={onOpenCookiePreferences} />
   </>;
 }

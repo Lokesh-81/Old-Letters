@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import './NavigationMotion.css';
+import { PenLine } from 'lucide-react';
 import { isAdminEmail, isUserAdminRole } from '../lib/admin';
 
 export type AppView = 'landing' | 'composer' | 'archive' | 'how-it-works' | 'recipient' | 'cookies' | 'privacy' | 'terms' | 'profile' | 'admin' | 'not-found' | 'unsubscribe';
@@ -31,6 +33,40 @@ export const Navigation: React.FC<NavigationProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const desktopNavRef = useRef<HTMLElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  const [scrolled,setScrolled] = useState(false);
+  const moveIndicator = (target?: HTMLElement | null) => {
+    const nav=desktopNavRef.current, indicator=indicatorRef.current;
+    if(!nav||!indicator)return;
+    const link=target||nav.querySelector<HTMLElement>('[aria-current="page"]');
+    if(!link){indicator.style.opacity='0';return;}
+    indicator.style.width=link.offsetWidth+'px';
+    indicator.style.transform='translate3d('+link.offsetLeft+'px,0,0)';
+    indicator.style.opacity='1';
+  };
+  useEffect(()=>{
+    if(isRecipientMode)return;
+    let frame=0;
+    const sync=()=>{frame=0;setScrolled(window.scrollY>72);};
+    const onScroll=()=>{if(!frame)frame=requestAnimationFrame(sync)};
+    const resize=()=>{moveIndicator();onScroll()};
+    const navResize=new ResizeObserver(()=>moveIndicator());if(desktopNavRef.current)navResize.observe(desktopNavRef.current);
+    addEventListener('scroll',onScroll,{passive:true});
+    addEventListener('resize',resize);
+    sync();
+    return()=>{cancelAnimationFrame(frame);navResize.disconnect();removeEventListener('scroll',onScroll);removeEventListener('resize',resize)};
+  },[isRecipientMode]);
+  useEffect(()=>{
+    moveIndicator();setMobileMenuOpen(false);setDropdownOpen(false);
+  },[currentView,isRecipientMode]);
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){if(mobileMenuOpen){setMobileMenuOpen(false);menuButtonRef.current?.focus();}if(dropdownOpen){setDropdownOpen(false);dropdownRef.current?.querySelector('button')?.focus();}}};
+    document.addEventListener('keydown',key);
+    return()=>document.removeEventListener('keydown',key);
+  },[mobileMenuOpen,dropdownOpen]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -55,13 +91,13 @@ export const Navigation: React.FC<NavigationProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#faf9f7]/95 backdrop-blur-md border-b border-[#eae4da] transition-colors">
-      <div className="max-w-6xl mx-auto px-6 sm:px-8 py-4 sm:py-5 flex items-center justify-between">
+    <header ref={headerRef} className="ol-nav sticky top-0 z-40 w-full" data-scrolled={scrolled} data-menu-open={mobileMenuOpen || dropdownOpen}>
+      <div className="ol-nav-row mx-auto flex items-center justify-between">
         {/* Official Brand Logo */}
         <button
           type="button"
           onClick={() => onNavigate('landing')}
-          className="transition-opacity hover:opacity-90 cursor-pointer select-none text-left py-1 flex items-center bg-transparent border-0 p-0 focus:outline-none"
+          className="ol-nav-logo transition-opacity hover:opacity-90 cursor-pointer select-none text-left py-1 flex items-center bg-transparent border-0 p-0"
           aria-label="OLD-LETTERS Home"
         >
           <img
@@ -83,7 +119,8 @@ export const Navigation: React.FC<NavigationProps> = ({
 
         {/* Clean nav links */}
         <nav
-          className="hidden md:flex items-center gap-8"
+          ref={desktopNavRef} className="ol-nav-links hidden lg:flex items-center" aria-label="Main navigation"
+          onPointerLeave={()=>moveIndicator()} onBlur={(e)=>{if(!e.currentTarget.contains(e.relatedTarget))moveIndicator()}}
           style={{ fontFamily: 'sans-serif' }}
         >
           {[
@@ -102,15 +139,15 @@ export const Navigation: React.FC<NavigationProps> = ({
                   onNavigate(item.view);
                 }
               }}
-              className={`flex min-h-10 items-center text-sm font-normal transition-colors duration-200 cursor-pointer ${
-                currentView === item.view
-                  ? 'text-teal-900 border-b-2 border-teal-900 font-medium'
-                  : 'text-stone-700 hover:text-stone-900'
-              }`}
+              aria-current={currentView===item.view?'page':undefined}
+              onPointerEnter={e=>moveIndicator(e.currentTarget)}
+              onFocus={e=>moveIndicator(e.currentTarget)}
+              className={`ol-nav-link flex min-h-10 items-center text-sm font-normal cursor-pointer ${currentView === item.view ? 'text-teal-900' : 'text-stone-700 hover:text-stone-900'}`}
             >
               {item.label}
             </button>
           ))}
+          <span ref={indicatorRef} className="ol-nav-indicator" aria-hidden="true"/>
         </nav>
 
         {/* Primary CTA & User Auth */}
@@ -133,8 +170,7 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
 
               {/* Editorial Account Dropdown */}
-              {dropdownOpen && (
-                <div className="absolute right-0 mt-2 w-56 max-w-[calc(100vw-2rem)] rounded-md bg-[#faf9f7] shadow-xl border border-[#eae4da] py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100 font-sans text-xs">
+              <div inert={!dropdownOpen} aria-hidden={!dropdownOpen} data-open={dropdownOpen} className="ol-account-menu absolute right-0 mt-2 w-56 max-w-[calc(100vw-2rem)] rounded-md bg-[#faf9f7] shadow-xl border border-[#eae4da] py-1.5 z-50 font-sans text-xs">
                   <div className="px-3.5 py-2.5 border-b border-stone-200/60 mb-1 bg-stone-50/50">
                     <p className="font-serif text-sm font-medium text-stone-900 truncate">{currentUser.fullName}</p>
                     <p className="text-[10px] text-stone-500 font-mono truncate">{currentUser.email}</p>
@@ -262,7 +298,6 @@ export const Navigation: React.FC<NavigationProps> = ({
                     </button>
                   )}
                 </div>
-              )}
             </div>
           ) : (
             /* Public navigation when logged out */
@@ -271,7 +306,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                 <button
                   type="button"
                   onClick={onOpenAuth}
-                  className="flex min-h-10 items-center text-xs font-medium text-stone-700 hover:text-teal-900 px-2.5 sm:px-3 py-1.5 transition-colors cursor-pointer"
+                  className="ol-nav-signin flex min-h-10 items-center text-xs font-medium px-2.5 sm:px-3 py-1.5 cursor-pointer"
                 >
                   Sign In
                 </button>
@@ -285,10 +320,10 @@ export const Navigation: React.FC<NavigationProps> = ({
                     onNavigate('composer');
                   }
                 }}
-                className="flex min-h-10 items-center rounded-sm bg-teal-900 px-4 sm:px-6 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-white shadow-[inset_0_1px_0_2px_rgba(255,255,255,0.10),inset_0_-1px_0_2px_rgba(0,0,0,0.12)] transition-[transform,background-color,box-shadow] duration-150 ease-out hover:bg-teal-800 hover:shadow-[0_2px_4px_rgba(20,83,45,0.25),0_6px_18px_rgba(20,83,45,0.22)] active:scale-[0.96] cursor-pointer"
+                className="ol-nav-cta flex min-h-10 items-center rounded-sm bg-teal-900 px-4 sm:px-6 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-white shadow-[inset_0_1px_0_2px_rgba(255,255,255,0.10),inset_0_-1px_0_2px_rgba(0,0,0,0.12)] transition-[transform,background-color,box-shadow] duration-150 ease-out hover:bg-teal-800 hover:shadow-[0_2px_4px_rgba(20,83,45,0.25),0_6px_18px_rgba(20,83,45,0.22)] active:scale-[0.96] cursor-pointer"
                 style={{ fontFamily: 'sans-serif' }}
               >
-                Write a Letter
+                <PenLine size={16} strokeWidth={1.7} aria-hidden="true"/><span>Write a Letter</span>
               </button>
             </>
           )}
@@ -297,22 +332,20 @@ export const Navigation: React.FC<NavigationProps> = ({
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="md:hidden flex min-h-10 min-w-10 items-center justify-center p-2 text-stone-700 hover:text-teal-900 rounded-md border border-[#eae4da] bg-[#faf9f7] transition-colors cursor-pointer select-none"
+            ref={menuButtonRef}
+            aria-controls="ol-mobile-menu"
+            className="ol-menu-toggle lg:hidden flex min-h-10 min-w-10 items-center justify-center p-2 text-stone-700 hover:text-teal-900 rounded-md border border-[#eae4da] bg-[#faf9f7] transition-colors cursor-pointer select-none"
             aria-label="Toggle mobile navigation menu"
             aria-expanded={mobileMenuOpen}
           >
-            {mobileMenuOpen ? (
-              <span className="text-base font-mono">✕</span>
-            ) : (
-              <span className="text-base font-mono">☰</span>
-            )}
+            <span className="ol-menu-glyph" aria-hidden="true"><i/><i/><i/></span>
           </button>
         </div>
       </div>
 
       {/* Mobile Navigation Drawer */}
-      {mobileMenuOpen && (
-        <div className="md:hidden border-t border-[#eae4da] bg-[#faf9f7] px-6 py-4 space-y-3 font-sans animate-in slide-in-from-top-2 duration-150 shadow-lg">
+      <div id="ol-mobile-menu" className="ol-mobile-drawer lg:hidden" data-open={mobileMenuOpen} inert={!mobileMenuOpen} aria-hidden={!mobileMenuOpen}>
+        <div className="ol-mobile-drawer-clip"><div className="ol-mobile-drawer-content border-t border-[#eae4da] bg-[#faf9f7] px-6 py-4 space-y-3 font-sans shadow-lg">
           <div className="flex flex-col space-y-1">
             <span className="text-[10px] font-mono uppercase tracking-widest text-stone-400 mb-1">Navigation</span>
             {[
@@ -460,8 +493,8 @@ export const Navigation: React.FC<NavigationProps> = ({
               )}
             </div>
           )}
-        </div>
-      )}
+        </div></div>
+      </div>
     </header>
   );
 };

@@ -6,6 +6,7 @@ import {setDraftSyncAccount} from './lib/draft-sync-session';
  */
 
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { flushSync } from 'react-dom';
 import { Letter, LetterType, LetterTemplate, RecipientMetadata } from './types/letter';
 import { Navigation, AppView } from './components/Navigation';
 import { LandingHero } from './components/landing/LandingHero';
@@ -82,6 +83,34 @@ export default function App() {
   const [composerSeed, setComposerSeed] = useState<ComposerSeed | undefined>();
   const [composerKey, setComposerKey] = useState(0);
 
+  // Animate explicit UI route changes without replacing authentication or token resolution.
+  // Do not keep a real letter or admin page in the outgoing snapshot.
+  const navigateWithMotion = (view: AppView) => {
+    const change = () => { setCurrentView(view); window.scrollTo({top:0,behavior:'instant'}); };
+    const publicFrom = ['landing','how-it-works','terms','privacy','cookies'].includes(currentView);
+    const locationAtNavigation=window.location.href;
+    if (currentView===view || !publicFrom || view==='recipient' || view==='admin' || showLoading ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches || typeof document.startViewTransition!=='function') {
+      change();return;
+    }
+    const root=document.documentElement;
+    root.classList.add('romance-route-camera');
+    try {
+      const transition=document.startViewTransition(()=>{if(window.location.href===locationAtNavigation)flushSync(change);});
+      void transition.finished.then(()=>root.classList.remove('romance-route-camera'),()=>root.classList.remove('romance-route-camera'));
+    } catch { root.classList.remove('romance-route-camera');change(); }
+  };
+  const scrollToJourney = () => {
+    const track=document.querySelector<HTMLElement>('.r-film-enabled');
+    if(track){
+      const start=window.scrollY+track.getBoundingClientRect().top-(document.querySelector<HTMLElement>('.ol-nav')?.offsetHeight||0),travel=Number(track.dataset.filmTravel);
+      if(Number.isFinite(start)&&travel>0){window.scrollTo({top:start+travel*3/8,behavior:'smooth'});return;}
+    }
+    const el=document.getElementById('how-it-works-section');
+    if(el)el.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+    else handleNavigate('how-it-works');
+  };
+
   // Unified navigation handler with browser history updates
   const handleNavigate = (view: AppView) => {
     if(view!=='recipient'){recipientRequest.current++;setRecipientLoading(false);setActiveRecipientLetter(null);setRecipientMetadata(null);setRecipientDeliveryToken(undefined);}
@@ -102,8 +131,7 @@ export default function App() {
     } else if (view === 'unsubscribe') {
       window.history.pushState(null, '', '/unsubscribe');
     }
-    setCurrentView(view);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateWithMotion(view);
   };
 
   // On mount & popstate: check for routes, tokens, and sessions
@@ -330,7 +358,7 @@ export default function App() {
     if (activeUser) {
       if (!currentUser) setAndPersistUser(activeUser);
       window.history.pushState(null,'','/composer'+(seed?.slot?'?draft='+encodeURIComponent(seed.slot):''));
-      setCurrentView('composer');
+      navigateWithMotion('composer');
       return;
     }
 
@@ -339,7 +367,7 @@ export default function App() {
       if (user) {
         setAndPersistUser(user);
         window.history.pushState(null,'','/composer'+(seed?.slot?'?draft='+encodeURIComponent(seed.slot):''));
-      setCurrentView('composer');
+      navigateWithMotion('composer');
       } else {
         setIntendedDestination('composer');
         setAuthInitialMode('signup');
@@ -356,7 +384,7 @@ export default function App() {
   const handleOpenArchive = () => {
     const activeUser=currentUser;
     if (activeUser) {
-      setCurrentView('archive');
+      navigateWithMotion('archive');
       return;
     }
 
@@ -364,7 +392,7 @@ export default function App() {
       getCurrentUser().then((user) => {
         if (user) {
           setAndPersistUser(user);
-          setCurrentView('archive');
+          navigateWithMotion('archive');
         } else {
           setIntendedDestination('archive');
           setAuthInitialMode('login');
@@ -431,7 +459,7 @@ export default function App() {
         <LoadingScreen durationMs={3000} onComplete={() => setShowLoading(false)} />
       )}
 
-      <PageFold view={currentView} enabled={!showLoading} />
+      <PageFold view={currentView} enabled={!showLoading && typeof document.startViewTransition!=='function'} />
 
       {/* Offline Status Banner */}
       {isOffline && (
@@ -491,7 +519,7 @@ export default function App() {
       />
 
       {/* Main View Router */}
-      <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col focus:outline-none">
+      <main id="main-content" tabIndex={-1} className={`flex-1 flex flex-col focus:outline-none${currentView!=='landing'&&currentView!=='admin'?' romance':''}`}>
         {currentView === 'profile' && (
           <Suspense fallback={<p role="status" className="p-12 text-center text-teal-950">Opening your writing desk…</p>}>
           <BureauDashboard
@@ -527,14 +555,7 @@ export default function App() {
           <div className="space-y-0">
             <LandingHero
               onStartWriting={() => handleStartWriting('LOVE')}
-              onExploreHowItWorks={() => {
-                const el = document.getElementById('how-it-works-section');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth' });
-                } else {
-                  handleNavigate('how-it-works');
-                }
-              }}
+              onExploreHowItWorks={scrollToJourney}
               onNavigate={(view) => {
                 if (view === 'recipient') {
                   handleOpenRecipientView();
@@ -553,14 +574,7 @@ export default function App() {
               }}
               onOpenBureau={() => handleNavigate('profile')}
               onStartWriting={() => handleStartWriting('LOVE')}
-              onExploreHowItWorks={() => {
-                const el = document.getElementById('how-it-works-section');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth' });
-                } else {
-                  handleNavigate('how-it-works');
-                }
-              }}
+              onExploreHowItWorks={scrollToJourney}
               onNavigateLegal={handleNavigate}
               onNavigateArchive={handleOpenArchive}
               onOpenCookiePreferences={() => setShowCookiePreferencesModal(true)}
